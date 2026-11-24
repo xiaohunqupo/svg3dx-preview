@@ -1,0 +1,126 @@
+# svg3dx-preview
+
+[English](README.md) | 中文
+
+svg3dx **无头 PNG 预览**库：打开 `.svg3dx` / `.svg3dxz`，经 [svg3dx-core](https://github.com/xiaohunqupo/svg3dx-core) 求值，网格化 + CPU 光栅输出 PNG。提供 CLI，以及 **WASM** / **C ABI** — **不依赖 Node.js**。
+
+交互式查看仍用 [svg3dx-viewer](https://github.com/xiaohunqupo/svg3dx-viewer)；可嵌入的浏览/编辑页见已发布的 [svg3dx-studio](https://www.npmjs.com/package/svg3dx-studio) 页面库。
+
+## 关联库
+
+| 仓库 | 职责 |
+|------|------|
+| [svg3dx](https://github.com/xiaohunqupo/svg3dx) | 格式规范与 samples（`SVG3DX_ROOT`） |
+| [svg3dx-core](https://github.com/xiaohunqupo/svg3dx-core) | 解析求值 + WASM + C ABI |
+| [svg3dx-viewer](https://github.com/xiaohunqupo/svg3dx-viewer) | 可嵌入的**查看器组件** |
+| [svg3dx-studio](https://github.com/xiaohunqupo/svg3dx-studio) | **svg3dx 编辑器**（Vue 页面库） |
+| **svg3dx-preview**（本仓） | 无头 PNG 预览 + CLI + WASM / C ABI |
+
+## 架构
+
+```
+.svg3dx / .svg3dxz
+        │
+        ▼
+ svg3dx-core（求值）  →  EvaluationResult
+        │
+        ▼
+ svg3dx-preview       →  网格（Fast|Near）→ CPU 光栅（+ SSAA）→ PNG
+        │
+   ┌────┴────┐
+ WASM FFI   C ABI / CLI
+```
+
+解析求值只复用 core；网格、相机（与 viewer 同 iso）、光照与光栅均在本仓。
+
+## 质量档
+
+| 档位 | 用途 | 行为 |
+|------|------|------|
+| **fast** | 缩略图 | 低细分；构造体 / 无包内资源的 glTF → AABB 占位 |
+| **near** | 较高保真静帧 | 更密实体；从 `.svg3dxz` 加载 glTF（Y-up → Z-up） |
+
+布尔以半透明叠画表示（**无真实 CSG**）。完整实体/布尔留给 CAD 宿主（OCCT 等）。曲线（line / arc / path）画成屏幕空间细线（对齐 viewer 的 `THREE.Line`），不再做成管子。
+
+## 仓库结构
+
+```
+svg3dx-preview/
+├── crates/
+│   ├── svg3dx-preview/         # open → mesh → raster → PNG
+│   ├── svg3dx-preview-cli/     # svg3dx-preview-cli
+│   ├── svg3dx-preview-ffi-c/   # C ABI → svg3dx_preview.dll
+│   └── svg3dx-preview-ffi-wasm/
+├── cpp/                        # svg3dx_preview.h + dump_preview
+├── scripts/
+│   ├── build-release.ps1
+│   └── generate-c-header.ps1 / .sh
+└── docs/
+```
+
+并列检出：`../svg3dx-core`（path 依赖）。示例：`../svg3dx/samples`。
+
+## 构建
+
+```powershell
+.\scripts\build-release.ps1
+```
+
+流程：测试 → CLI → C DLL → **cbindgen 生成 `cpp/include/svg3dx_preview.h`** → CMake `dump_preview` → wasm-pack → `pkg/`。
+
+或手动：
+
+```bash
+cargo test -p svg3dx-preview
+cargo build -p svg3dx-preview-cli --release
+cargo build -p svg3dx-preview-ffi-c --release
+# 头文件: .\scripts\generate-c-header.ps1  或  ./scripts/generate-c-header.sh
+wasm-pack build crates/svg3dx-preview-ffi-wasm --target bundler --out-dir pkg --out-name svg3dx_preview_ffi_wasm
+cmake -S cpp -B cpp/build && cmake --build cpp/build --config Release
+```
+
+## CLI
+
+```powershell
+.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.1-box.svg3dx `
+  -o box.png --quality fast --size 512
+
+.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.1-gltf.svg3dxz `
+  -o gltf.png --quality near
+```
+
+## 库用法
+
+```rust
+use svg3dx_preview::{preview_file, PreviewOptions, PreviewQuality};
+
+let opts = PreviewOptions {
+    quality: PreviewQuality::Near,
+    width: 512,
+    height: 512,
+    ..PreviewOptions::default()
+};
+let out = preview_file("model.svg3dxz", &opts)?;
+// out.png, out.warnings
+```
+
+激活模型上的 `<s3dx:use>` 变换与 svg3dx-viewer 同一契约。
+
+## FFI
+
+- **C**：`svg3dx_preview_file` / `svg3dx_preview_bytes` → PNG；失败返回 `NULL` 时见 `svg3dx_preview_last_error`（`cpp/include/svg3dx_preview.h`）
+- **WASM**：`preview_bytes(...)` → `Uint8Array`；失败抛出字符串
+
+## 非目标
+
+- 不替代交互式 viewer / studio 页面库
+- 不做 OCCT / 真实布尔内核
+- 不走 Node / Puppeteer / Three.js 截图路径
+
+## 多仓关系
+
+详见 [docs/REPOS.md](docs/REPOS.md)。
+
+## 许可证
+
+[MIT](LICENSE-MIT) OR [木兰宽松许可证第2版](LICENSE-MulanPSL-2.0)（与规范仓一致）。

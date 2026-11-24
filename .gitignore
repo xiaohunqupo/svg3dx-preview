@@ -1,0 +1,17 @@
+/target/
+**/target/
+*.dll
+*.lib
+*.so
+*.dylib
+*.pdb
+.idea/
+.vscode/
+*.swp
+/pkg/
+/cpp/build/
+/out/
+**/*.png
+!assets/**
+.DS_Store
+*.log

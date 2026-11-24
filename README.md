@@ -1,0 +1,126 @@
+# svg3dx-preview
+
+[中文](README.zh-CN.md) | English
+
+Headless **PNG preview** library for svg3dx: open `.svg3dx` / `.svg3dxz`, evaluate via [svg3dx-core](https://github.com/xiaohunqupo/svg3dx-core), mesh + CPU-rasterize to PNG. Ships a CLI plus **WASM** and **C ABI** — **no Node.js**.
+
+Interactive viewing stays in [svg3dx-viewer](https://github.com/xiaohunqupo/svg3dx-viewer); embeddable browse/edit pages are the [svg3dx-studio](https://www.npmjs.com/package/svg3dx-studio) page library.
+
+## Related libraries
+
+| Repository | Role |
+|------------|------|
+| [svg3dx](https://github.com/xiaohunqupo/svg3dx) | Format specification and samples (`SVG3DX_ROOT`) |
+| [svg3dx-core](https://github.com/xiaohunqupo/svg3dx-core) | Parse / evaluate + WASM + C ABI |
+| [svg3dx-viewer](https://github.com/xiaohunqupo/svg3dx-viewer) | Embeddable **viewer component** |
+| [svg3dx-studio](https://github.com/xiaohunqupo/svg3dx-studio) | **svg3dx editor** (Vue page library) |
+| **svg3dx-preview** (this repo) | Headless PNG preview + CLI + WASM / C ABI |
+
+## Architecture
+
+```
+.svg3dx / .svg3dxz
+        │
+        ▼
+ svg3dx-core (eval)  →  EvaluationResult
+        │
+        ▼
+ svg3dx-preview      →  mesh (Fast|Near) → CPU raster (+ SSAA) → PNG
+        │
+   ┌────┴────┐
+ WASM FFI   C ABI / CLI
+```
+
+Parse/evaluate is reused from core only. Meshing, camera (viewer iso), lighting, and rasterization live here.
+
+## Quality modes
+
+| Mode | Use | Behavior |
+|------|-----|----------|
+| **fast** | thumbnails | Lower tessellation; constructs / package-less glTF → AABB placeholders |
+| **near** | higher-fidelity stills | Denser solids; loads glTF from `.svg3dxz` assets (Y-up → Z-up) |
+
+Boolean ops are drawn as stacked operands (**no real CSG**). Full solids/booleans belong to CAD hosts (OCCT, etc.). Curves (line / arc / path) are drawn as screen-space strokes (like the viewer’s `THREE.Line`), not tubes.
+
+## Repository layout
+
+```
+svg3dx-preview/
+├── crates/
+│   ├── svg3dx-preview/         # open → mesh → raster → PNG
+│   ├── svg3dx-preview-cli/     # svg3dx-preview-cli
+│   ├── svg3dx-preview-ffi-c/   # C ABI → svg3dx_preview.dll
+│   └── svg3dx-preview-ffi-wasm/
+├── cpp/                        # svg3dx_preview.h + dump_preview
+├── scripts/
+│   ├── build-release.ps1
+│   └── generate-c-header.ps1 / .sh
+└── docs/
+```
+
+Sibling checkout expected: `../svg3dx-core` (path dependency). Samples: `../svg3dx/samples`.
+
+## Build
+
+```powershell
+.\scripts\build-release.ps1
+```
+
+This runs tests → CLI → C DLL → **cbindgen → `cpp/include/svg3dx_preview.h`** → CMake `dump_preview` → wasm-pack → `pkg/`.
+
+Or manually:
+
+```bash
+cargo test -p svg3dx-preview
+cargo build -p svg3dx-preview-cli --release
+cargo build -p svg3dx-preview-ffi-c --release
+# Header: .\scripts\generate-c-header.ps1  or  ./scripts/generate-c-header.sh
+wasm-pack build crates/svg3dx-preview-ffi-wasm --target bundler --out-dir pkg --out-name svg3dx_preview_ffi_wasm
+cmake -S cpp -B cpp/build && cmake --build cpp/build --config Release
+```
+
+## CLI
+
+```powershell
+.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.1-box.svg3dx `
+  -o box.png --quality fast --size 512
+
+.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.1-gltf.svg3dxz `
+  -o gltf.png --quality near
+```
+
+## Library
+
+```rust
+use svg3dx_preview::{preview_file, PreviewOptions, PreviewQuality};
+
+let opts = PreviewOptions {
+    quality: PreviewQuality::Near,
+    width: 512,
+    height: 512,
+    ..PreviewOptions::default()
+};
+let out = preview_file("model.svg3dxz", &opts)?;
+// out.png, out.warnings
+```
+
+Active-model `<s3dx:use>` transforms follow the same contract as svg3dx-viewer.
+
+## FFI
+
+- **C**: `svg3dx_preview_file` / `svg3dx_preview_bytes` → PNG buffer; on `NULL` see `svg3dx_preview_last_error` (`cpp/include/svg3dx_preview.h`)
+- **WASM**: `preview_bytes(...)` → `Uint8Array`; throws a string on failure
+
+## Non-goals
+
+- Not a replacement for the interactive viewer / studio page library
+- No OCCT / real boolean kernels
+- No Node / Puppeteer / Three.js capture path
+
+## Multi-repo layout
+
+See [docs/REPOS.md](docs/REPOS.md).
+
+## License
+
+[MIT](LICENSE-MIT) OR [MulanPSL-2.0](LICENSE-MulanPSL-2.0) (same as the format repo).

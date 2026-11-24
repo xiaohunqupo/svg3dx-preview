@@ -1,0 +1,16 @@
+[package]
+name = "svg3dx-preview-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "CLI for svg3dx-preview"
+publish = false
+
+[[bin]]
+name = "svg3dx-preview-cli"
+path = "src/main.rs"
+
+[dependencies]
+svg3dx-preview = { workspace = true }
+clap = { workspace = true }

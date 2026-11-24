@@ -1,0 +1,222 @@
+//! Walk EvaluationResult → MeshScene (viewer-aligned model uses).
+
+use indexmap::IndexMap;
+use svg3dx_core::{
+    EvaluationResult, GeometryInstruction, ModelDesc, PrimitiveKind, Value,
+};
+
+use crate::math::Mat4;
+use crate::mesh::constructs::mesh_construct;
+use crate::mesh::curves;
+use crate::mesh::gltf_load;
+use crate::mesh::solids::{mesh_aabb_placeholder, mesh_solid};
+use crate::mesh::types::{MeshScene, TriangleMesh};
+use crate::options::PreviewQuality;
+use crate::style::{Appearance, MaterialLibrary};
+
+pub struct MeshContext<'a> {
+    pub quality: PreviewQuality,
+    pub assets: &'a IndexMap<String, Vec<u8>>,
+    pub materials: MaterialLibrary,
+    pub groups: IndexMap<String, &'a GeometryInstruction>,
+}
+
+pub fn mesh_evaluation(
+    result: &EvaluationResult,
+    quality: PreviewQuality,
+    assets: &IndexMap<String, Vec<u8>>,
+) -> MeshScene {
+    let mut groups = IndexMap::new();
+    for inst in &result.instructions {
+        if let GeometryInstruction::Group {
+            id: Some(id), ..
+        } = inst
+        {
+            groups.insert(id.clone(), inst);
+        }
+    }
+
+    let ctx = MeshContext {
+        quality,
+        assets,
+        materials: MaterialLibrary::from_descs(&result.materials),
+        groups,
+    };
+    let mut scene = MeshScene::default();
+
+    if let Some(model) = resolve_active_model(result) {
+        if !model.uses.is_empty() {
+            for u in &model.uses {
+                let Some(src) = ctx.groups.get(&u.group_id).copied() else {
+                    continue;
+                };
+                let xf = Mat4::from_core(&u.transform);
+                collect_instruction(src, xf, &ctx, &mut scene);
+            }
+            return scene;
+        }
+    }
+
+    for inst in &result.instructions {
+        collect_instruction(inst, Mat4::identity(), &ctx, &mut scene);
+    }
+    scene
+}
+
+fn resolve_active_model(result: &EvaluationResult) -> Option<&ModelDesc> {
+    if let Some(id) = result.active_model.as_deref() {
+        if let Some(m) = result.models.iter().find(|m| m.id == id) {
+            return Some(m);
+        }
+    }
+    result.models.iter().find(|m| m.active)
+}
+
+fn collect_instruction(
+    inst: &GeometryInstruction,
+    parent: Mat4,
+    ctx: &MeshContext<'_>,
+    scene: &mut MeshScene,
+) {
+    if inst.is_inactive() {
+        return;
+    }
+    match inst {
+        GeometryInstruction::Primitive {
+            kind,
+            params,
+            styles,
+            transform,
+            ..
+        } => {
+            let xf = parent.mul(Mat4::from_core(transform));
+            let appearance = ctx.materials.resolve(styles);
+            if let Some(mut line) =
+                curves::mesh_curve(*kind, params, appearance.color, ctx.quality)
+            {
+                line.transform(xf);
+                scene.lines.push(line);
+            } else if let Some(mut mesh) = build_primitive(*kind, params, appearance, ctx) {
+                mesh.transform(xf);
+                scene.meshes.push(mesh);
+            }
+        }
+        GeometryInstruction::Group {
+            children,
+            transform,
+            ..
+        } => {
+            let xf = parent.mul(Mat4::from_core(transform));
+            for child in children {
+                collect_instruction(child, xf, ctx, scene);
+            }
+        }
+        GeometryInstruction::BoolOp {
+            operands,
+            transform,
+            styles,
+            ..
+        } => {
+            let xf = parent.mul(Mat4::from_core(transform));
+            let base = ctx.materials.resolve(styles);
+            for (i, child) in operands.iter().enumerate() {
+                let mut child_scene = MeshScene::default();
+                collect_instruction(child, Mat4::identity(), ctx, &mut child_scene);
+                for mut mesh in child_scene.meshes {
+                    if i > 0 {
+                        mesh.color[3] = (mesh.color[3] * 0.55).clamp(0.2, 1.0);
+                    } else {
+                        mesh.color = [
+                            base.color[0] * 0.85 + mesh.color[0] * 0.15,
+                            base.color[1] * 0.85 + mesh.color[1] * 0.15,
+                            base.color[2] * 0.85 + mesh.color[2] * 0.15,
+                            mesh.color[3],
+                        ];
+                        mesh.metalness = base.metalness;
+                        mesh.roughness = base.roughness;
+                    }
+                    mesh.transform(xf);
+                    scene.meshes.push(mesh);
+                }
+                for mut line in child_scene.lines {
+                    if i > 0 {
+                        line.color[3] = (line.color[3] * 0.55).clamp(0.2, 1.0);
+                    }
+                    line.transform(xf);
+                    scene.lines.push(line);
+                }
+            }
+        }
+        GeometryInstruction::Instance {
+            group_id,
+            transform,
+            ..
+        } => {
+            if let Some(src) = ctx.groups.get(group_id).copied() {
+                let xf = parent.mul(Mat4::from_core(transform));
+                collect_instruction(src, xf, ctx, scene);
+            }
+        }
+    }
+}
+
+fn build_primitive(
+    kind: PrimitiveKind,
+    params: &IndexMap<String, Value>,
+    appearance: Appearance,
+    ctx: &MeshContext<'_>,
+) -> Option<TriangleMesh> {
+    let color = appearance.color;
+    if let Some(mesh) = mesh_solid(kind, params, color, ctx.quality) {
+        return Some(mesh.with_material(appearance.metalness, appearance.roughness));
+    }
+    if let Some(mesh) = mesh_construct(kind, params, color, ctx.quality) {
+        return Some(mesh.with_material(appearance.metalness, appearance.roughness));
+    }
+
+    match kind {
+        PrimitiveKind::Gltf => {
+            let href = params
+                .get("href")
+                .map(value_to_string)
+                .unwrap_or_default();
+            if href.is_empty() {
+                return Some(
+                    mesh_aabb_placeholder(params, color)
+                        .with_material(appearance.metalness, appearance.roughness),
+                );
+            }
+            match ctx.quality {
+                PreviewQuality::Fast => Some(
+                    mesh_aabb_placeholder(params, color)
+                        .with_material(appearance.metalness, appearance.roughness),
+                ),
+                PreviewQuality::Near => match gltf_load::load_gltf_mesh(ctx.assets, &href, color)
+                {
+                    Ok(m) => Some(m.with_material(appearance.metalness, appearance.roughness)),
+                    Err(_) => Some(
+                        mesh_aabb_placeholder(params, color)
+                            .with_material(appearance.metalness, appearance.roughness),
+                    ),
+                },
+            }
+        }
+        PrimitiveKind::Extrude
+        | PrimitiveKind::Revolve
+        | PrimitiveKind::Loft
+        | PrimitiveKind::Sweep
+        | PrimitiveKind::Pipe
+        | PrimitiveKind::Other => Some(
+            mesh_aabb_placeholder(params, color)
+                .with_material(appearance.metalness, appearance.roughness),
+        ),
+        _ => None,
+    }
+}
+
+fn value_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => format!("{other:?}").trim_matches('"').to_string(),
+    }
+}
