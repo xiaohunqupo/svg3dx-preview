@@ -58,7 +58,7 @@ svg3dx-preview/
 └── docs/
 ```
 
-Sibling checkout expected: `../svg3dx-core` (path dependency). Samples: `../svg3dx/samples`.
+Samples: `../svg3dx/samples`.
 
 ## Build
 

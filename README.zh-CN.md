@@ -58,7 +58,7 @@ svg3dx-preview/
 └── docs/
 ```
 
-并列检出：`../svg3dx-core`（path 依赖）。示例：`../svg3dx/samples`。
+示例：`../svg3dx/samples`。
 
 ## 构建
 

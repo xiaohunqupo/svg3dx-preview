@@ -39,18 +39,18 @@ impl Camera {
         let aspect = aspect.max(1e-4);
         let fit_h = radius / (fov_y * 0.5).tan();
         let fit_w = radius / ((fov_y * 0.5).tan() * aspect);
-        // Farther than viewer (1.35) so the whole AABB stays clear of the near plane.
-        let mut dist = fit_h.max(fit_w) * 2.0;
+        // Match viewer `fitCamera` distance scale (1.35× inscribed fit).
+        let mut dist = fit_h.max(fit_w) * 1.35;
         let mut eye = center.add(eye_dir.scale(dist));
         let mut view = look_at(eye, center, Vec3::Z);
 
-        // Pull back until every AABB corner is comfortably in front of the eye.
+        // Only pull back if an AABB corner reaches/behind the eye (safety, rare).
         for _ in 0..8 {
             let (z_min, _) = corner_depths(aabb, view);
-            if z_min.is_finite() && z_min >= dist * 0.2 {
+            if z_min.is_finite() && z_min >= radius * 0.05 {
                 break;
             }
-            dist *= 1.35;
+            dist *= 1.25;
             eye = center.add(eye_dir.scale(dist));
             view = look_at(eye, center, Vec3::Z);
         }
@@ -66,11 +66,11 @@ impl Camera {
             dist * 1.5
         };
 
-        // Viewer: near = max(0.1, dist/100), far = dist*100 — keep near ≪ closest corner.
-        let near = (dist / 200.0)
-            .max(0.01)
-            .min((z_min * 0.25).max(1e-3));
-        let far = (dist * 200.0).max(z_max * 8.0).max(near * 1000.0);
+        // Near ≪ closest geometry; far ≫ farthest. Rasterizer must not slice on these.
+        let near = (z_min * 0.01).max(1e-4).min(dist * 0.01);
+        let far = (z_max * 100.0)
+            .max(dist * 500.0)
+            .max(near * 1.0e6);
 
         Self {
             view,
@@ -84,21 +84,23 @@ impl Camera {
         }
     }
 
-    /// World → NDC: x,y in ≈[-1,1], z in [0,1] (perspective depth).
+    /// World → NDC: x,y in ≈[-1,1], z in (0,1) for depth test (not a clip gate).
     pub fn project(&self, p: Vec3) -> Vec3 {
         let v = self.view.transform_point(p);
         // look_at: +Z points eye←target, so points in front of the camera have v.z < 0.
         let depth = -v.z;
-        // Only discard geometry behind the eye (not merely closer than `near`).
-        if depth <= 0.0 {
+        // Only mark geometry behind the eye — never treat near/far as hard clips.
+        if depth <= 1e-6 {
             return Vec3::new(0.0, 0.0, 2.0);
         }
         let half_h = (self.fov_y * 0.5).tan() * depth;
         let half_w = half_h * self.aspect;
+        // Hyperbolic depth: (0, ∞) → (0, 1). Far geometry approaches 1 but never clips away.
+        let z = depth / (depth + self.near);
         Vec3 {
             x: v.x / half_w.max(1e-12),
             y: v.y / half_h.max(1e-12),
-            z: ((depth - self.near) / (self.far - self.near).max(1e-6)).clamp(0.0, 1.0),
+            z: z.clamp(0.0, 0.999_999),
         }
     }
 }

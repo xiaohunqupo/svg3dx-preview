@@ -418,19 +418,20 @@ fn mesh_torus(
         }
         grid.push(row);
     }
+    // Match THREE.TorusGeometry winding (CCW outward) — previous order drew the tube inside-out.
     for j in 0..tubular as usize {
         for i in 0..radial as usize {
-            let (a, na) = grid[j][i];
-            let (b, nb) = grid[j + 1][i];
-            let (c, nc) = grid[j + 1][i + 1];
-            let (d, nd) = grid[j][i + 1];
+            let (p00, n00) = grid[j][i];
+            let (p10, n10) = grid[j + 1][i];
+            let (p11, n11) = grid[j + 1][i + 1];
+            let (p01, n01) = grid[j][i + 1];
             let i0 = mesh.positions.len() as u32;
-            mesh.positions.extend_from_slice(&[a, b, d]);
-            mesh.normals.extend_from_slice(&[na, nb, nd]);
+            mesh.positions.extend_from_slice(&[p10, p00, p11]);
+            mesh.normals.extend_from_slice(&[n10, n00, n11]);
             mesh.indices.extend_from_slice(&[i0, i0 + 1, i0 + 2]);
             let i1 = mesh.positions.len() as u32;
-            mesh.positions.extend_from_slice(&[b, c, d]);
-            mesh.normals.extend_from_slice(&[nb, nc, nd]);
+            mesh.positions.extend_from_slice(&[p00, p01, p11]);
+            mesh.normals.extend_from_slice(&[n00, n01, n11]);
             mesh.indices.extend_from_slice(&[i1, i1 + 1, i1 + 2]);
         }
     }
@@ -458,6 +459,7 @@ fn orthonormal_frame(length_dir: Vec3, width_dir: Vec3) -> (Vec3, Vec3, Vec3) {
 }
 
 fn mesh_wedge(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMesh {
+    // Match viewer `buildWedgeGeometry` (AutoCAD-style; CCW from outside).
     let l = num(params, "length", 1.0).max(1e-6) as f32;
     let w = num(params, "width", 1.0).max(1e-6) as f32;
     let h = num(params, "height", 1.0).max(1e-6) as f32;
@@ -473,44 +475,35 @@ fn mesh_wedge(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMesh
     let a0w0 = map(0.0, w, 0.0);
     let a00h = map(0.0, 0.0, h);
     let a0wh = map(0.0, w, h);
-    let a_tl0h = map(top_l, 0.0, h);
-    let a_tlwh = map(top_l, w, h);
     let mut mesh = TriangleMesh::empty(color);
-    mesh.push_quad(a000, a_l00, a_lw0, a0w0); // bottom
-    mesh.push_quad(a000, a0w0, a0wh, a00h); // thick end
+    // Bottom (−Z): a000 → a0W0 → aLW0 → aL00
+    mesh.push_quad(a000, a0w0, a_lw0, a_l00);
+    // Thick end (−X): a000 → a00H → a0WH → a0W0
+    mesh.push_quad(a000, a00h, a0wh, a0w0);
     if top_l > 1e-6 {
-        mesh.push_quad(a00h, a0wh, a_tlwh, a_tl0h); // top face
-        mesh.push_quad(a_tl0h, a_tlwh, a_lw0, a_l00); // slope
-        mesh.push_quad(a000, a00h, a_tl0h, a_l00); // -width side
-        mesh.push_quad(a0w0, a_lw0, a_tlwh, a0wh); // +width side
+        let a_tl0h = map(top_l, 0.0, h);
+        let a_tlwh = map(top_l, w, h);
+        mesh.push_quad(a00h, a_tl0h, a_tlwh, a0wh); // top
+        mesh.push_quad(a_tl0h, a_l00, a_lw0, a_tlwh); // slope
+        mesh.push_quad(a000, a_l00, a_tl0h, a00h); // −Y
+        mesh.push_quad(a0w0, a0wh, a_tlwh, a_lw0); // +Y
     } else {
-        // pointed ridge at thick end
+        // Slope: a00H → aL00 → aLW0 → a0WH
+        mesh.push_quad(a00h, a_l00, a_lw0, a0wh);
+        // −Y / +Y triangular sides
         mesh.push_tri(
-            a00h,
-            a0wh,
+            a000,
             a_l00,
-            a0wh.sub(a00h).cross(a_l00.sub(a00h)).normalize(),
+            a00h,
+            a_l00.sub(a000).cross(a00h.sub(a000)).normalize(),
         );
         mesh.push_tri(
-            a00h,
-            a_l00,
-            a_lw0,
-            a_l00.sub(a00h).cross(a_lw0.sub(a00h)).normalize(),
-        );
-        mesh.push_tri(
-            a00h,
-            a_lw0,
-            a0wh,
-            a_lw0.sub(a00h).cross(a0wh.sub(a00h)).normalize(),
-        );
-        mesh.push_tri(
+            a0w0,
             a0wh,
             a_lw0,
-            a_l00,
-            a_lw0.sub(a0wh).cross(a_l00.sub(a0wh)).normalize(),
+            a0wh.sub(a0w0).cross(a_lw0.sub(a0w0)).normalize(),
         );
     }
-    let _ = (a_tl0h, a_tlwh);
     mesh
 }
 

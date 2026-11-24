@@ -31,7 +31,32 @@ pub fn preview_document_bytes(
         DocumentSession::open_with(&package.main_xml, params, opts.model.clone())?;
     let scene = mesh_evaluation(&update.result, opts.quality, &package.assets);
     let aspect = opts.width as f32 / opts.height.max(1) as f32;
-    let camera = Camera::fit_isometric(scene.aabb(), aspect);
+    let aabb = scene.aabb();
+    let camera = Camera::fit_isometric(aabb, aspect);
+    if std::env::var_os("SVG3DX_PREVIEW_DEBUG_CAMERA").is_some() {
+        let mut dmin = f32::INFINITY;
+        let mut dmax = f32::NEG_INFINITY;
+        let mut behind = 0usize;
+        let mut total = 0usize;
+        for m in &scene.meshes {
+            for p in &m.positions {
+                total += 1;
+                let v = camera.view.transform_point(*p);
+                let d = -v.z;
+                if d <= 1e-6 {
+                    behind += 1;
+                }
+                if d.is_finite() {
+                    dmin = dmin.min(d);
+                    dmax = dmax.max(d);
+                }
+            }
+        }
+        eprintln!(
+            "cam debug aabb=({:?})..({:?}) eye={:?} near={} far={} vert_depth=[{}, {}] behind={}/{}",
+            aabb.min, aabb.max, camera.eye, camera.near, camera.far, dmin, dmax, behind, total
+        );
+    }
     let fb = rasterize_scene(&scene, &camera, opts.width, opts.height, opts.background);
     let png = encode_png(&fb)?;
     Ok(PreviewOutput {

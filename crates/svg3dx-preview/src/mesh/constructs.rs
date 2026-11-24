@@ -215,7 +215,7 @@ fn mesh_revolve(
                 let n10 = n(p10);
                 let n01 = n(p01);
                 let n11 = n(p11);
-                // Match cylinder_y winding for our cull.
+                // Same winding as viewer / cylinder_y (CCW front in NDC).
                 mesh.push_tri_vn(p00, p01, p11, n00, n01, n11);
                 mesh.push_tri_vn(p00, p11, p10, n00, n11, n10);
             }
@@ -229,18 +229,17 @@ fn mesh_revolve(
             let c_n = ring_centroid(&ring_n);
             for j in 0..m {
                 let j1 = (j + 1) % m;
-                mesh.push_tri(
-                    c0,
-                    ring0[j1],
-                    ring0[j],
-                    ring0[j1].sub(c0).cross(ring0[j].sub(c0)).normalize(),
-                );
-                mesh.push_tri(
-                    c_n,
-                    ring_n[j],
-                    ring_n[j1],
-                    ring_n[j].sub(c_n).cross(ring_n[j1].sub(c_n)).normalize(),
-                );
+                // Outward (into the open sector) under our CCW front-face cull.
+                let n0 = ring0[j]
+                    .sub(c0)
+                    .cross(ring0[j1].sub(c0))
+                    .normalize();
+                let n1 = ring_n[j1]
+                    .sub(c_n)
+                    .cross(ring_n[j].sub(c_n))
+                    .normalize();
+                mesh.push_tri(c0, ring0[j], ring0[j1], n0);
+                mesh.push_tri(c_n, ring_n[j1], ring_n[j], n1);
             }
         }
     }
@@ -703,21 +702,23 @@ fn mesh_pipe(
             })
             .collect();
         // Flip winding for inward-facing normals.
-        let mut inner_mesh = skin_rows(&rows_inner, color, false);
+        let inner_mesh = skin_rows(&rows_inner, color, false);
         mesh.append(&inner_mesh);
-        // End annuli
+        // End annuli — match viewer `buildPipeGeometry` (CCW from outside).
         let a0 = &rows_outer[0];
         let b0 = &rows_inner[0];
         let a1 = rows_outer.last().unwrap();
         let b1 = rows_inner.last().unwrap();
         for i in 0..ring_n as usize {
             let j = (i + 1) % ring_n as usize;
+            // Start / end annuli (viewer winding). Emit both sides so ends never cull away.
+            mesh.push_quad(a0[i], b0[i], b0[j], a0[j]);
             mesh.push_quad(a0[i], a0[j], b0[j], b0[i]);
-            mesh.push_quad(a1[j], a1[i], b1[i], b1[j]);
+            mesh.push_quad(a1[i], a1[j], b1[j], b1[i]);
+            mesh.push_quad(a1[i], b1[i], b1[j], a1[j]);
         }
-        let _ = &mut inner_mesh;
     } else {
-        // Caps
+        // Solid disc caps — match viewer fan winding.
         let first = &rows_outer[0];
         let last = rows_outer.last().unwrap();
         let c0 = ring_centroid(first);

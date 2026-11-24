@@ -88,14 +88,7 @@ fn rasterize_raw(
                 continue;
             }
 
-            // NDC is Y-up; framebuffer flips Y. Front faces of RH meshes project CW in NDC
-            // when the camera looks along −Z (same as GL after the usual Y flip).
-            let area = edge(v0, v1, v2);
-            let two_sided = alpha < 0.999;
-            if area >= 0.0 && !two_sided {
-                continue;
-            }
-
+            // Match viewer `MeshStandardMaterial({ side: DoubleSide })`.
             draw_triangle(
                 &mut fb,
                 [v0, v1, v2],
@@ -107,7 +100,7 @@ fn rasterize_raw(
                 key_dir,
                 fill_dir,
                 view_dir,
-                two_sided,
+                true,
             );
         }
     }
@@ -297,10 +290,6 @@ fn downsample_box(src: &Framebuffer, width: u32, height: u32) -> Framebuffer {
     out
 }
 
-fn edge(a: Vec3, b: Vec3, c: Vec3) -> f32 {
-    (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)
-}
-
 fn draw_triangle(
     fb: &mut Framebuffer,
     ndc: [Vec3; 3],
@@ -352,10 +341,8 @@ fn draw_triangle(
             if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                 continue;
             }
-            let z = w0 * z0 + w1 * z1 + w2 * z2;
-            if !(0.0..=1.0).contains(&z) {
-                continue;
-            }
+            // Clamp instead of discarding — near/far must not slice solids.
+            let z = (w0 * z0 + w1 * z1 + w2 * z2).clamp(0.0, 0.999_999);
             let idx = (y as u32 * fb.width + x as u32) as usize;
             if z >= fb.depth[idx] {
                 continue;
