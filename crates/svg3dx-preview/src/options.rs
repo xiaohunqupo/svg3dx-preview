@@ -39,6 +39,15 @@ impl PreviewQuality {
             Self::Near => (20, 64),
         }
     }
+
+    /// Supersample factor for the rasterizer (1 = off).
+    /// Fast skips SSAA for thumbnails; Near uses 2× (4× was ~16× pixels).
+    pub fn ssaa_factor(self) -> u32 {
+        match self {
+            Self::Fast => 1,
+            Self::Near => 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

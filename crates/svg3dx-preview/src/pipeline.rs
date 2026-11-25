@@ -57,7 +57,14 @@ pub fn preview_document_bytes(
             aabb.min, aabb.max, camera.eye, camera.near, camera.far, dmin, dmax, behind, total
         );
     }
-    let fb = rasterize_scene(&scene, &camera, opts.width, opts.height, opts.background);
+    let fb = rasterize_scene(
+        &scene,
+        &camera,
+        opts.width,
+        opts.height,
+        opts.background,
+        opts.quality.ssaa_factor(),
+    );
     let png = encode_png(&fb)?;
     Ok(PreviewOutput {
         png,

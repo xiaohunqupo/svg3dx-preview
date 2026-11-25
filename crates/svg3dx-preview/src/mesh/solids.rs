@@ -552,59 +552,83 @@ fn mesh_pyramid(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMe
 }
 
 fn mesh_prism(params: &IndexMap<String, Value>, color: [f32; 4]) -> Option<TriangleMesh> {
+    // Match viewer `buildPrismGeometry`: world-space polygon extruded along normal.
     let height = num(params, "height", 1.0).max(1e-6) as f32;
-    let points = params.get("points")?;
-    let pts2: Vec<(f32, f32)> = match points {
-        Value::Vector(v) if v.len() >= 4 && v.len() % 2 == 0 => v
-            .chunks(2)
-            .map(|c| (c[0] as f32, c[1] as f32))
-            .collect(),
-        Value::List(list) => list
-            .iter()
-            .filter_map(|v| {
-                let arr = v.as_vector()?;
-                if arr.len() >= 2 {
-                    Some((arr[0] as f32, arr[1] as f32))
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        Value::String(s) => {
-            let nums: Vec<f32> = s
-                .split(|c: char| c.is_whitespace() || c == ',')
-                .filter(|p| !p.is_empty())
-                .filter_map(|p| p.parse().ok())
-                .collect();
-            nums.chunks(2)
-                .filter(|c| c.len() == 2)
-                .map(|c| (c[0], c[1]))
-                .collect()
-        }
-        _ => return None,
-    };
-    if pts2.len() < 3 {
+    let mut pts = points3_from_value(params.get("points"));
+    if pts.len() < 3 {
         return None;
     }
-    let normal = vec3(params, "normal", [0.0, 0.0, 1.0]).normalize();
-    let mut x_axis = Vec3::X;
-    if x_axis.cross(normal).length() < 1e-6 {
-        x_axis = Vec3::Y;
+    if pts[0].sub(*pts.last().unwrap()).length() < 1e-6 {
+        pts.pop();
     }
-    x_axis = normal.cross(x_axis).cross(normal).normalize();
-    let y_axis = normal.cross(x_axis).normalize();
-    let map = |u: f32, v: f32, h: f32| x_axis.scale(u).add(y_axis.scale(v)).add(normal.scale(h));
+    if pts.len() < 3 {
+        return None;
+    }
+
+    let mut normal = vec3(params, "normal", [0.0, 0.0, 0.0]);
+    if normal.length() < 1e-8 {
+        normal = pts[1]
+            .sub(pts[0])
+            .cross(pts[2].sub(pts[0]));
+    }
+    if normal.length() < 1e-8 {
+        normal = Vec3::Z;
+    } else {
+        normal = normal.normalize();
+    }
+
+    let mut o = Vec3::ZERO;
+    for p in &pts {
+        o = o.add(*p);
+    }
+    o = o.scale(1.0 / pts.len() as f32);
+    let ot = o.add(normal.scale(height));
+    let top: Vec<Vec3> = pts.iter().map(|p| p.add(normal.scale(height))).collect();
+
     let mut mesh = TriangleMesh::empty(color);
-    let bot: Vec<Vec3> = pts2.iter().map(|(u, v)| map(*u, *v, 0.0)).collect();
-    let top: Vec<Vec3> = pts2.iter().map(|(u, v)| map(*u, *v, height)).collect();
-    // fan caps
-    for i in 1..bot.len() - 1 {
-        mesh.push_tri(bot[0], bot[i + 1], bot[i], normal.scale(-1.0));
-        mesh.push_tri(top[0], top[i], top[i + 1], normal);
-    }
-    for i in 0..bot.len() {
-        let j = (i + 1) % bot.len();
-        mesh.push_quad(bot[i], bot[j], top[j], top[i]);
+    for i in 0..pts.len() {
+        let j = (i + 1) % pts.len();
+        // Bottom: outward = −normal
+        mesh.push_tri(o, pts[j], pts[i], normal.scale(-1.0));
+        // Top
+        mesh.push_tri(ot, top[i], top[j], normal);
+        // Side
+        mesh.push_quad(pts[i], pts[j], top[j], top[i]);
     }
     Some(mesh)
+}
+
+/// Flatten a core `points` value into XYZ triples (viewer `pointsFromValue`).
+fn points3_from_value(v: Option<&Value>) -> Vec<Vec3> {
+    let Some(v) = v else {
+        return Vec::new();
+    };
+    let flat = flatten_numbers(v);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 2 < flat.len() {
+        out.push(Vec3::new(flat[i], flat[i + 1], flat[i + 2]));
+        i += 3;
+    }
+    out
+}
+
+fn flatten_numbers(v: &Value) -> Vec<f32> {
+    match v {
+        Value::Number(n) => vec![*n as f32],
+        Value::Vector(nums) => nums.iter().map(|n| *n as f32).collect(),
+        Value::List(list) => {
+            let mut out = Vec::new();
+            for item in list {
+                out.extend(flatten_numbers(item));
+            }
+            out
+        }
+        Value::String(s) => s
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse().ok())
+            .collect(),
+        _ => Vec::new(),
+    }
 }

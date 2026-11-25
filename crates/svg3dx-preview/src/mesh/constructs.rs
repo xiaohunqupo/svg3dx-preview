@@ -572,7 +572,28 @@ fn mesh_sweep(
         return None;
     }
     let solid = as_bool(params.get("solid"), true);
-    // Section in local 2D; sweep along path with simplified Frenet frames.
+    let orient = match params.get("orient") {
+        Some(Value::String(s)) => s.to_ascii_lowercase(),
+        _ => "frenet".to_string(),
+    };
+    let ref_dir = params.get("refDir").and_then(|v| match v {
+        Value::Vector(a) if a.len() >= 3 => {
+            Some(Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32))
+        }
+        Value::String(s) => {
+            let nums: Vec<f32> = s
+                .split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            if nums.len() >= 3 {
+                Some(Vec3::new(nums[0], nums[1], nums[2]))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    });
+    // Section in local 2D; sweep along path with viewer-like frames + edge normals.
     let poly = section_polylines_2d(section, quality).into_iter().next()?;
     let mut profile = poly.points;
     if profile.len() < 3 {
@@ -588,51 +609,130 @@ fn mesh_sweep(
             profile.pop();
         }
     }
-    let corner_segs = match quality {
-        PreviewQuality::Fast => 4,
-        PreviewQuality::Near => 10,
+    // Ensure CCW section so edge outward normals and end-cap winding agree.
+    let mut area2 = 0.0f32;
+    for i in 0..profile.len() {
+        let (x0, y0) = profile[i];
+        let (x1, y1) = profile[(i + 1) % profile.len()];
+        area2 += x0 * y1 - x1 * y0;
+    }
+    if area2 < 0.0 {
+        profile.reverse();
+    }
+    let corner_radius = params
+        .get("outerCornerRadius")
+        .and_then(|v| v.as_number())
+        .map(|n| n as f32)
+        .filter(|r| *r > 0.0);
+    let deg_per_seg = match quality {
+        PreviewQuality::Fast => 8.0,
+        PreviewQuality::Near => 4.0,
     };
-    let path_dense = round_polyline_corners(&path_pts, corner_segs, 0.35);
-    let frames = frenet_frames(&path_dense);
+    let path_dense = apply_path_corners_round(&path_pts, corner_radius, deg_per_seg);
+    let frames = build_sweep_frames(&path_dense, &orient, ref_dir);
     if frames.len() != path_dense.len() {
         return None;
     }
 
-    let rows: Vec<Vec<Vec3>> = path_dense
-        .iter()
-        .zip(frames.iter())
-        .map(|(p, (t, n, b))| {
-            let _ = t;
-            profile
-                .iter()
-                .map(|(u, v)| p.add(n.scale(*u)).add(b.scale(*v)))
-                .collect()
-        })
-        .collect();
-
-    let mut mesh = skin_rows(&rows, color, true);
+    let mut mesh = skin_sweep_profile(&path_dense, &frames, &profile, color);
     if solid {
-        let first = &rows[0];
-        let last = rows.last().unwrap();
-        let c0 = ring_centroid(first);
-        let c_n = ring_centroid(last);
-        for i in 0..first.len() {
-            let j = (i + 1) % first.len();
-            mesh.push_tri(
-                c0,
-                first[j],
-                first[i],
-                first[j].sub(c0).cross(first[i].sub(c0)).normalize(),
-            );
-            mesh.push_tri(
-                c_n,
-                last[i],
-                last[j],
-                last[i].sub(c_n).cross(last[j].sub(c_n)).normalize(),
-            );
+        // Ear-clip the (possibly concave) 2D profile — centroid fans flip on flag sections.
+        let tris = ear_clip_2d(&profile);
+        let (t0, n0, b0) = frames[0];
+        let (tn, nn, bn) = *frames.last().unwrap();
+        let p0 = path_dense[0];
+        let pn = *path_dense.last().unwrap();
+        let n_start = t0.scale(-1.0);
+        let n_end = tn;
+        for [ia, ib, ic] in tris {
+            let a = profile[ia];
+            let b = profile[ib];
+            let c = profile[ic];
+            let sa = p0.add(n0.scale(a.0)).add(b0.scale(a.1));
+            let sb = p0.add(n0.scale(b.0)).add(b0.scale(b.1));
+            let sc = p0.add(n0.scale(c.0)).add(b0.scale(c.1));
+            // Start cap: outward −t (reverse winding vs CCW profile).
+            mesh.push_tri(sa, sc, sb, n_start);
+            let ea = pn.add(nn.scale(a.0)).add(bn.scale(a.1));
+            let eb = pn.add(nn.scale(b.0)).add(bn.scale(b.1));
+            let ec = pn.add(nn.scale(c.0)).add(bn.scale(c.1));
+            mesh.push_tri(ea, eb, ec, n_end);
         }
     }
     Some(mesh)
+}
+
+/// Ear-clip a simple CCW polygon in 2D. Returns index triples into `poly`.
+fn ear_clip_2d(poly: &[(f32, f32)]) -> Vec<[usize; 3]> {
+    let n = poly.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    if n == 3 {
+        return vec![[0, 1, 2]];
+    }
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(n - 2);
+    let mut guard = 0;
+    while idx.len() > 3 && guard < n * n {
+        guard += 1;
+        let m = idx.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let i0 = idx[(i + m - 1) % m];
+            let i1 = idx[i];
+            let i2 = idx[(i + 1) % m];
+            let a = poly[i0];
+            let b = poly[i1];
+            let c = poly[i2];
+            // Convex ear for CCW: cross >= 0
+            let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+            if cross <= 1e-12 {
+                continue;
+            }
+            let mut empty = true;
+            for &j in &idx {
+                if j == i0 || j == i1 || j == i2 {
+                    continue;
+                }
+                if point_in_tri_2d(poly[j], a, b, c) {
+                    empty = false;
+                    break;
+                }
+            }
+            if !empty {
+                continue;
+            }
+            out.push([i0, i1, i2]);
+            idx.remove(i);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if idx.len() == 3 {
+        out.push([idx[0], idx[1], idx[2]]);
+    }
+    out
+}
+
+fn point_in_tri_2d(
+    p: (f32, f32),
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+) -> bool {
+    let sign = |p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| {
+        (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1)
+    };
+    let b1 = sign(p, a, b);
+    let b2 = sign(p, b, c);
+    let b3 = sign(p, c, a);
+    let has_neg = (b1 < 0.0) || (b2 < 0.0) || (b3 < 0.0);
+    let has_pos = (b1 > 0.0) || (b2 > 0.0) || (b3 > 0.0);
+    !(has_neg && has_pos)
 }
 
 fn mesh_pipe(
@@ -659,12 +759,12 @@ fn mesh_pipe(
         PreviewQuality::Fast => 20,
         PreviewQuality::Near => 40,
     };
-    let corner_segs = match quality {
-        PreviewQuality::Fast => 8,
-        PreviewQuality::Near => 16,
+    let deg_per_seg = match quality {
+        PreviewQuality::Fast => 6.0,
+        PreviewQuality::Near => 4.0,
     };
-    let path_dense = round_polyline_corners(&path_pts, corner_segs, 0.45);
-    let frames = frenet_frames(&path_dense);
+    let path_dense = apply_path_corners_round(&path_pts, None, deg_per_seg);
+    let frames = build_sweep_frames(&path_dense, "frenet", None);
 
     let circle = |r: f32| -> Vec<(f32, f32)> {
         (0..ring_n)
@@ -742,64 +842,186 @@ fn mesh_pipe(
     Some(mesh)
 }
 
-/// Soften sharp corners with a quadratic Bezier (preview stand-in for sweep fillets).
-fn round_polyline_corners(pts: &[Vec3], segs: u32, radius_frac: f32) -> Vec<Vec3> {
-    if pts.len() < 3 || segs == 0 {
+fn rotate_around_axis(v: Vec3, axis: Vec3, angle: f32) -> Vec3 {
+    let a = axis.normalize();
+    let c = angle.cos();
+    let s = angle.sin();
+    // Rodrigues: v c + (a × v) s + a (a · v) (1 − c)
+    v.scale(c)
+        .add(a.cross(v).scale(s))
+        .add(a.scale(a.dot(v) * (1.0 - c)))
+}
+
+/// Viewer `applyPathCorners` (round): circular fillet so fixed-orient normals stay radial.
+fn apply_path_corners_round(
+    pts: &[Vec3],
+    corner_radius: Option<f32>,
+    deg_per_seg: f32,
+) -> Vec<Vec3> {
+    if pts.len() < 3 {
         return pts.to_vec();
     }
+    let corner_dot = (25.0_f32 * PI / 180.0).cos();
+    let mut min_edge = f32::INFINITY;
+    for w in pts.windows(2) {
+        min_edge = min_edge.min(w[1].sub(w[0]).length());
+    }
+    let default_r = (min_edge * 0.25).max(1e-6);
+    let r_req = corner_radius.filter(|r| *r > 0.0).unwrap_or(default_r);
+
     let mut out = Vec::new();
     out.push(pts[0]);
     for i in 1..pts.len() - 1 {
-        let prev = pts[i - 1];
-        let cur = pts[i];
-        let next = pts[i + 1];
-        let mut d0 = cur.sub(prev);
-        let mut d1 = next.sub(cur);
-        let l0 = d0.length();
-        let l1 = d1.length();
-        if l0 < 1e-8 || l1 < 1e-8 {
-            out.push(cur);
+        let a = pts[i - 1];
+        let b = pts[i];
+        let c = pts[i + 1];
+        let len_in = b.sub(a).length();
+        let len_out = c.sub(b).length();
+        if len_in < 1e-9 || len_out < 1e-9 {
             continue;
         }
-        d0 = d0.scale(1.0 / l0);
-        d1 = d1.scale(1.0 / l1);
-        let cos_a = d0.scale(-1.0).dot(d1).clamp(-1.0, 1.0);
-        let angle = cos_a.acos();
-        if angle < 0.12 {
-            out.push(cur);
+        let u = a.sub(b).normalize(); // B → A
+        let v = c.sub(b).normalize(); // B → C
+        let tin = b.sub(a).normalize();
+        let tout = c.sub(b).normalize();
+        if tin.dot(tout) >= corner_dot {
+            out.push(b);
             continue;
         }
-        let trim = (l0.min(l1) * radius_frac).clamp(1e-3, l0.min(l1) * 0.45);
-        let p0 = cur.sub(d0.scale(trim));
-        let p2 = cur.add(d1.scale(trim));
-        let p1 = cur; // control point at the original corner
-        out.push(p0);
-        for k in 1..segs {
-            let t = k as f32 / segs as f32;
-            let u = 1.0 - t;
-            let p = p0
-                .scale(u * u)
-                .add(p1.scale(2.0 * u * t))
-                .add(p2.scale(t * t));
-            out.push(p);
+        let dot = u.dot(v).clamp(-1.0, 1.0);
+        let alpha = dot.acos();
+        if !(alpha > 1e-6) || alpha >= PI - 1e-6 {
+            out.push(b);
+            continue;
+        }
+        let half = alpha * 0.5;
+        let tan_half = half.tan();
+        if !(tan_half > 1e-9) {
+            out.push(b);
+            continue;
+        }
+        let max_trim = len_in.min(len_out) * 0.49;
+        let mut trim = r_req / tan_half;
+        let mut r = r_req;
+        if trim > max_trim {
+            trim = max_trim;
+            r = trim * tan_half;
+        }
+        let p1 = b.add(u.scale(trim));
+        let p2 = b.add(v.scale(trim));
+        let sin_half = half.sin();
+        if !(sin_half > 1e-9) {
+            out.push(b);
+            continue;
+        }
+        let bis = u.add(v);
+        if bis.length() < 1e-12 {
+            out.push(b);
+            continue;
+        }
+        let center = b.add(bis.normalize().scale(r / sin_half));
+        let a0 = p1.sub(center);
+        let a1 = p2.sub(center);
+        let mut plane_n = u.cross(v);
+        if plane_n.length() < 1e-12 {
+            out.push(p1);
+            out.push(p2);
+            continue;
+        }
+        plane_n = plane_n.normalize();
+        let ang = a0
+            .normalize()
+            .dot(a1.normalize())
+            .clamp(-1.0, 1.0)
+            .acos();
+        let sign = if a0.cross(a1).dot(plane_n) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let sweep = sign * ang;
+        let segs = ((sweep.abs() * 180.0 / PI) / deg_per_seg.max(1.0))
+            .ceil()
+            .max(12.0) as u32;
+        out.push(p1);
+        for s in 1..segs {
+            let fr = s as f32 / segs as f32;
+            out.push(center.add(rotate_around_axis(a0, plane_n, sweep * fr)));
         }
         out.push(p2);
     }
     out.push(*pts.last().unwrap());
-    out
+    // Dedupe near-coincident samples from join points.
+    let mut deduped = Vec::with_capacity(out.len());
+    for p in out {
+        if let Some(last) = deduped.last() {
+            if p.sub(*last).length() < 1e-5 {
+                continue;
+            }
+        }
+        deduped.push(p);
+    }
+    deduped
 }
 
-fn frenet_frames(pts: &[Vec3]) -> Vec<(Vec3, Vec3, Vec3)> {
+fn project_perp(v: Vec3, t: Vec3) -> Option<Vec3> {
+    let p = v.sub(t.scale(v.dot(t)));
+    if p.length() < 1e-8 {
+        None
+    } else {
+        Some(p.normalize())
+    }
+}
+
+fn initial_normal(t: Vec3) -> Vec3 {
+    let n = if t.z.abs() < 0.9 {
+        Vec3::Z.cross(t)
+    } else {
+        Vec3::X.cross(t)
+    };
+    if n.length() < 1e-8 {
+        Vec3::Y
+    } else {
+        n.normalize()
+    }
+}
+
+/// Viewer-like section frames: `(t, n, b)` with `p = origin + n*u + b*v`.
+fn build_sweep_frames(
+    pts: &[Vec3],
+    orient: &str,
+    ref_dir: Option<Vec3>,
+) -> Vec<(Vec3, Vec3, Vec3)> {
     let n = pts.len();
     if n < 2 {
         return Vec::new();
     }
     let mut tangents = Vec::with_capacity(n);
     for i in 0..n {
-        let t = if i + 1 < n {
-            pts[i + 1].sub(pts[i])
-        } else {
+        let t = if i == 0 {
+            pts[1].sub(pts[0])
+        } else if i + 1 == n {
             pts[i].sub(pts[i - 1])
+        } else {
+            // Viewer: average in/out tangents on smooth (round) runs.
+            let tin = pts[i].sub(pts[i - 1]);
+            let tout = pts[i + 1].sub(pts[i]);
+            let tin_n = if tin.length() < 1e-8 {
+                Vec3::X
+            } else {
+                tin.normalize()
+            };
+            let tout_n = if tout.length() < 1e-8 {
+                tin_n
+            } else {
+                tout.normalize()
+            };
+            let sum = tin_n.add(tout_n);
+            if sum.length() < 1e-8 {
+                tout_n
+            } else {
+                sum
+            }
         };
         tangents.push(if t.length() < 1e-8 {
             Vec3::X
@@ -807,37 +1029,170 @@ fn frenet_frames(pts: &[Vec3]) -> Vec<(Vec3, Vec3, Vec3)> {
             t.normalize()
         });
     }
-    // Parallel transport
-    let mut n0 = if tangents[0].z.abs() < 0.9 {
-        Vec3::Z.cross(tangents[0])
-    } else {
-        Vec3::X.cross(tangents[0])
-    };
-    if n0.length() < 1e-8 {
-        n0 = Vec3::Y;
-    } else {
-        n0 = n0.normalize();
-    }
+
     let mut frames = Vec::with_capacity(n);
-    let mut n_cur = n0;
+    let mut prev_n: Option<Vec3> = None;
+    let mut prev_b: Option<Vec3> = None;
     for i in 0..n {
         let t = tangents[i];
-        // Project previous normal onto plane ⊥ t
-        n_cur = n_cur.sub(t.scale(n_cur.dot(t)));
-        if n_cur.length() < 1e-8 {
-            n_cur = if t.z.abs() < 0.9 {
-                Vec3::Z.cross(t)
-            } else {
-                Vec3::X.cross(t)
+        let mut n_axis = match orient {
+            "fixed" => {
+                if let Some(r) = ref_dir.and_then(|r| project_perp(r, t)) {
+                    r
+                } else if let Some(pn) = prev_n {
+                    let n = pn.sub(t.scale(pn.dot(t)));
+                    if n.length() < 1e-8 {
+                        initial_normal(t)
+                    } else {
+                        n.normalize()
+                    }
+                } else {
+                    initial_normal(t)
+                }
             }
-            .normalize();
-        } else {
-            n_cur = n_cur.normalize();
+            "parallel" => {
+                // b ≈ refDir; n = up × t so t×n ≈ up after ortho.
+                if let Some(up) = ref_dir.and_then(|r| project_perp(r, t)) {
+                    let n = up.cross(t);
+                    if n.length() < 1e-8 {
+                        initial_normal(t)
+                    } else {
+                        n.normalize()
+                    }
+                } else if let Some(pn) = prev_n {
+                    let n = pn.sub(t.scale(pn.dot(t)));
+                    if n.length() < 1e-8 {
+                        initial_normal(t)
+                    } else {
+                        n.normalize()
+                    }
+                } else {
+                    initial_normal(t)
+                }
+            }
+            _ => {
+                // frenet: parallel-transport previous n
+                if let Some(pn) = prev_n {
+                    let n = pn.sub(t.scale(pn.dot(t)));
+                    if n.length() < 1e-8 {
+                        initial_normal(t)
+                    } else {
+                        n.normalize()
+                    }
+                } else {
+                    initial_normal(t)
+                }
+            }
+        };
+        let mut b = t.cross(n_axis);
+        if b.length() < 1e-8 {
+            n_axis = initial_normal(t);
+            b = t.cross(n_axis);
         }
-        let b = t.cross(n_cur).normalize();
-        frames.push((t, n_cur, b));
+        let mut b = b.normalize();
+        n_axis = b.cross(t).normalize();
+        if let Some(bp) = prev_b {
+            if b.dot(bp) < 0.0 {
+                b = b.scale(-1.0);
+                n_axis = n_axis.scale(-1.0);
+            }
+        }
+        prev_n = Some(n_axis);
+        prev_b = Some(b);
+        frames.push((t, n_axis, b));
     }
     frames
+}
+
+/// Skin a 2D profile along path frames (viewer `appendSmoothSlotRun`).
+/// Each profile edge is its own strip so sharp corners keep hard normals.
+fn skin_sweep_profile(
+    path: &[Vec3],
+    frames: &[(Vec3, Vec3, Vec3)],
+    profile: &[(f32, f32)],
+    color: [f32; 4],
+) -> TriangleMesh {
+    let mut mesh = TriangleMesh::empty(color);
+    let m = profile.len();
+    let s_count = path.len();
+    if m < 2 || s_count < 2 || frames.len() != s_count {
+        return mesh;
+    }
+
+    let mut ring = profile.to_vec();
+    let mut area = 0.0f32;
+    for i in 0..m {
+        let (x0, y0) = ring[i];
+        let (x1, y1) = ring[(i + 1) % m];
+        area += x0 * y1 - x1 * y0;
+    }
+    if area < 0.0 {
+        ring.reverse();
+    }
+
+    for j in 0..m {
+        let j1 = (j + 1) % m;
+        let (u0, v0) = ring[j];
+        let (u1, v1) = ring[j1];
+        // Outward 2D normal of CCW edge (viewed along +t): (dy, -dx).
+        let du = u1 - u0;
+        let dv = v1 - v0;
+        let mut n2x = dv;
+        let mut n2y = -du;
+        let len2 = (n2x * n2x + n2y * n2y).sqrt();
+        if len2 > 1e-12 {
+            n2x /= len2;
+            n2y /= len2;
+        } else {
+            n2x = 1.0;
+            n2y = 0.0;
+        }
+
+        let base = mesh.positions.len() as u32;
+        let mut positions = Vec::with_capacity(s_count * 2);
+        let mut normals = Vec::with_capacity(s_count * 2);
+        for i in 0..s_count {
+            let (_t, n, b) = frames[i];
+            let p0 = path[i].add(n.scale(u0)).add(b.scale(v0));
+            let p1 = path[i].add(n.scale(u1)).add(b.scale(v1));
+            let mut n3 = n.scale(n2x).add(b.scale(n2y));
+            if n3.length() < 1e-12 {
+                n3 = n;
+            } else {
+                n3 = n3.normalize();
+            }
+            positions.push(p0);
+            positions.push(p1);
+            normals.push(n3);
+            normals.push(n3);
+        }
+        // Pick winding so geometric normal agrees with frame-mapped outward.
+        // (Needed for DoubleSide geo-flip: top rims otherwise shade as backs.)
+        let mut reverse = false;
+        if s_count >= 2 {
+            let a = positions[0];
+            let bpt = positions[1];
+            let d = positions[2];
+            let raw = bpt.sub(a).cross(d.sub(a));
+            if raw.length() > 1e-12 && raw.dot(normals[0]) < 0.0 {
+                reverse = true;
+            }
+        }
+        mesh.positions.extend_from_slice(&positions);
+        mesh.normals.extend_from_slice(&normals);
+        for i in 0..s_count - 1 {
+            let a = base + (i * 2) as u32;
+            let bidx = a + 1;
+            let c = a + 3;
+            let d = a + 2;
+            if reverse {
+                mesh.indices.extend_from_slice(&[a, d, c, a, c, bidx]);
+            } else {
+                mesh.indices.extend_from_slice(&[a, bidx, c, a, c, d]);
+            }
+        }
+    }
+    mesh
 }
 
 fn skin_rows(rows: &[Vec<Vec3>], color: [f32; 4], outward: bool) -> TriangleMesh {

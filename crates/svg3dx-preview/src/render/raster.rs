@@ -13,11 +13,8 @@ impl Framebuffer {
     pub fn new(width: u32, height: u32, background: [u8; 4]) -> Self {
         let n = (width * height) as usize;
         let mut rgba = vec![0u8; n * 4];
-        for i in 0..n {
-            rgba[i * 4] = background[0];
-            rgba[i * 4 + 1] = background[1];
-            rgba[i * 4 + 2] = background[2];
-            rgba[i * 4 + 3] = background[3];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&background);
         }
         Self {
             width,
@@ -28,17 +25,22 @@ impl Framebuffer {
     }
 }
 
-/// Rasterize with 4× supersampling anti-aliasing (box filter).
+/// Rasterize with box-filter supersampling (`ssaa` = 1 disables AA).
 pub fn rasterize_scene(
     scene: &MeshScene,
     camera: &Camera,
     width: u32,
     height: u32,
     background: [u8; 4],
+    ssaa: u32,
 ) -> Framebuffer {
-    const AA: u32 = 4;
-    let hi = rasterize_raw(scene, camera, width * AA, height * AA, background);
-    downsample_box(&hi, width, height)
+    let aa = ssaa.max(1);
+    let hi = rasterize_raw(scene, camera, width * aa, height * aa, background, aa as f32);
+    if aa == 1 {
+        hi
+    } else {
+        downsample_box(&hi, width, height)
+    }
 }
 
 fn rasterize_raw(
@@ -47,6 +49,7 @@ fn rasterize_raw(
     width: u32,
     height: u32,
     background: [u8; 4],
+    aa_scale: f32,
 ) -> Framebuffer {
     let mut fb = Framebuffer::new(width, height, background);
 
@@ -87,8 +90,20 @@ fn rasterize_raw(
             if v0.z > 1.5 || v1.z > 1.5 || v2.z > 1.5 {
                 continue;
             }
+            // Cheap NDC frustum reject (all verts outside the same plane).
+            if (v0.x < -1.0 && v1.x < -1.0 && v2.x < -1.0)
+                || (v0.x > 1.0 && v1.x > 1.0 && v2.x > 1.0)
+                || (v0.y < -1.0 && v1.y < -1.0 && v2.y < -1.0)
+                || (v0.y > 1.0 && v1.y > 1.0 && v2.y > 1.0)
+            {
+                continue;
+            }
 
-            // Match viewer `MeshStandardMaterial({ side: DoubleSide })`.
+            // Viewer MeshStandardMaterial DoubleSide: flip when the *triangle*
+            // is back-facing (geometric), not when the interpolated shading
+            // normal points away — the latter puts a dark seam on bends.
+            let geo = p1.sub(p0).cross(p2.sub(p0));
+            let back_facing = geo.dot(view_dir) < 0.0;
             draw_triangle(
                 &mut fb,
                 [v0, v1, v2],
@@ -101,20 +116,20 @@ fn rasterize_raw(
                 fill_dir,
                 view_dir,
                 true,
+                back_facing,
             );
         }
     }
 
     // Curves: screen-space strokes (viewer THREE.Line), not tubes.
     // width_px is in final output pixels; this buffer is SSAA-scaled.
-    const AA_SCALE: f32 = 4.0;
     for line in &scene.lines {
         if line.points.len() < 2 {
             continue;
         }
         let rgb = [line.color[0], line.color[1], line.color[2]];
         let alpha = line.color[3].clamp(0.0, 1.0);
-        let half_w = (line.width_px.max(0.75) * 0.5 * AA_SCALE).max(0.75);
+        let half_w = (line.width_px.max(0.75) * 0.5 * aa_scale).max(0.75);
         for w in line.points.windows(2) {
             let a = camera.project(w[0]);
             let b = camera.project(w[1]);
@@ -302,6 +317,7 @@ fn draw_triangle(
     fill_dir: Vec3,
     view_dir: Vec3,
     two_sided: bool,
+    back_facing: bool,
 ) {
     let w = fb.width as f32;
     let h = fb.height as f32;
@@ -353,8 +369,8 @@ fn draw_triangle(
                 .add(normals[1].scale(w1))
                 .add(normals[2].scale(w2))
                 .normalize();
-            // Only flip for open shells — flipping closed solids breaks smooth shading.
-            if two_sided && n.dot(view_dir) < 0.0 {
+            // Three.js DOUBLE_SIDED: flip shading normal on geometrically back faces.
+            if two_sided && back_facing {
                 n = n.scale(-1.0);
             }
 
