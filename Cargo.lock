@@ -478,9 +478,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "svg3dx-core"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b50bb87e004f9ada0ac0dfc3ca7e59a487d7307a6d3338e535a624dcddada2b6"
+version = "0.2.0"
 dependencies = [
  "indexmap",
  "roxmltree",
@@ -492,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "svg3dx-preview"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gltf",
  "image",
@@ -503,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "svg3dx-preview-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "svg3dx-preview",
@@ -511,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "svg3dx-preview-ffi-c"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "svg3dx-preview",
@@ -519,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "svg3dx-preview-ffi-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "svg3dx-preview",

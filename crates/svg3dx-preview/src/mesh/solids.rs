@@ -32,6 +32,7 @@ pub fn mesh_solid(
         | PrimitiveKind::Arc
         | PrimitiveKind::Path
         | PrimitiveKind::Gltf
+        | PrimitiveKind::Point
         | PrimitiveKind::Other => None,
     }
 }

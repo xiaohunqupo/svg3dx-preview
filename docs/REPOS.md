@@ -10,7 +10,7 @@
 
 Build order for interactive stack: `svg3dx-core` → `svg3dx-viewer` → `svg3dx-studio`.
 
-Preview depends on a sibling `svg3dx-core` path (`../svg3dx-core/crates/svg3dx-core`) and optional `../svg3dx/samples` for smoke tests.
+Preview depends on sibling `svg3dx-core` 0.2.0 (`../svg3dx-core/crates/svg3dx-core`). Publish `svg3dx-core` 0.2.0 first; the version requirement is what crates.io records. Optional `../svg3dx/samples` are used for smoke tests.
 
 Environment variables (shared with other repos):
 
@@ -31,4 +31,4 @@ Environment variables (shared with other repos):
 
 交互栈构建顺序：`svg3dx-core` → `svg3dx-viewer` → `svg3dx-studio`。
 
-本仓 path 依赖并列的 `svg3dx-core`；冒烟可用 `../svg3dx/samples`。
+本仓 path 依赖并列的 `svg3dx-core` 0.2.0。发布时先发 `svg3dx-core` 0.2.0，crates.io 上记录的是版本要求。冒烟可用 `../svg3dx/samples`。

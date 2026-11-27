@@ -5,7 +5,11 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+`0.2.x` tracks svg3dx draft 0.2. The last number is the patch.
+
+## [0.2.0] - 2026-11-27
+
+Aligned with svg3dx draft 0.2 via `svg3dx-core` 0.2.0. Positioning points are not meshed. A leftover `<s3dx:exp>` node is ignored by the engine.
 
 ### Added
 
@@ -14,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Camera, depth, and mesh winding aligned with the viewer
-- `svg3dx-core` dependency is `0.1.2` (this package is not yet on draft 0.2)
+- Depends on `svg3dx-core` 0.2.0
 
 ## [0.1.0] - 2026-11-24
 
@@ -30,4 +34,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Active-model `<s3dx:use>` transforms; glTF Y-up → Z-up + default scene walk
 - Curve tubes for `line` / `arc` / `path`; solid primitives; construct AABB placeholders
 
+[0.2.0]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/xiaohunqupo/svg3dx-preview/releases/tag/v0.1.0
