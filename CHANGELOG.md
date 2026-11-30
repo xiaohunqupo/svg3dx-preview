@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `0.2.x` tracks svg3dx draft 0.2. The last number is the patch.
 
+## [Unreleased]
+
+### Changed
+
+- Inherits CSS Values Level 4 math functions from `svg3dx-core` expression evaluation (no local evaluator)
+
 ## [0.2.0] - 2026-11-27
 
 Aligned with svg3dx draft 0.2 via `svg3dx-core` 0.2.0. Positioning points are not meshed. A leftover `<s3dx:exp>` node is ignored by the engine.
