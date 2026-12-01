@@ -28,8 +28,8 @@ mod tests {
     #[test]
     fn preview_simple_box_png() {
         let svg = r##"
-        <svg svg3d="true" xmlns="http://www.w3.org/2000/svg"
-             xmlns:s3dx="urn:s3dx:draft:0.1">
+        <svg xmlns="http://www.w3.org/2000/svg"
+             xmlns:s3dx="urn:s3dx:draft:0.2">
           <defs>
             <g id="g1">
               <s3dx:box length="1" width="2" height="3"
@@ -55,8 +55,8 @@ mod tests {
     fn preview_model_use_transform_offsets() {
         // Two uses of the same box with distinct translations — AABB must span both.
         let svg = r##"
-        <svg svg3d="true" xmlns="http://www.w3.org/2000/svg"
-             xmlns:s3dx="urn:s3dx:draft:0.1">
+        <svg xmlns="http://www.w3.org/2000/svg"
+             xmlns:s3dx="urn:s3dx:draft:0.2">
           <defs>
             <g id="g1">
               <s3dx:box length="1" width="1" height="1"
@@ -84,7 +84,7 @@ mod tests {
     #[test]
     fn preview_sample_gltf_near_if_present() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../svg3dx/samples/draft-0.1-gltf.svg3dxz");
+            .join("../../../svg3dx/samples/draft-0.2/draft-0.2-gltf.svg3dxz");
         if !path.exists() {
             return;
         }

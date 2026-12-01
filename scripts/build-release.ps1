@@ -1,4 +1,4 @@
-﻿# Build svg3dx-preview release artifacts:
+# Build svg3dx-preview release artifacts:
 #   tests → CLI → C ABI DLL → cbindgen header → dump_preview → WASM pkg
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -54,4 +54,4 @@ Write-Host "  C++:  cpp\build\Release\dump_preview.exe"
 Write-Host "  WASM: pkg\"
 Write-Host ""
 Write-Host "Try:"
-Write-Host "  .\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.1-box.svg3dx -o box.png --quality fast"
+Write-Host "  .\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.2\draft-0.2-box.svg3dx -o box.png --quality fast"

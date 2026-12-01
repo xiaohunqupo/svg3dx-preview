@@ -82,10 +82,10 @@ cmake -S cpp -B cpp/build && cmake --build cpp/build --config Release
 ## CLI
 
 ```powershell
-.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.1-box.svg3dx `
+.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.2\draft-0.2-box.svg3dx `
   -o box.png --quality fast --size 512
 
-.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.1-gltf.svg3dxz `
+.\target\release\svg3dx-preview-cli.exe ..\svg3dx\samples\draft-0.2\draft-0.2-gltf.svg3dxz `
   -o gltf.png --quality near
 ```
 

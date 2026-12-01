@@ -28,7 +28,17 @@ pub fn load_gltf_mesh(
     color: [f32; 4],
 ) -> Result<TriangleMesh> {
     let href = href.trim().trim_start_matches("./");
-    let bytes = resolve_asset(assets, href)
+    if svg3dx_core::relative_asset_href_escapes_document_dir(href) {
+        return Err(Error::Gltf(format!(
+            "href '{href}' escapes the document directory (unsupported)"
+        )));
+    }
+    // Prefer normalized in-tree form (assets/../x → x) for package lookup.
+    let href = match svg3dx_core::classify_asset_href(href) {
+        svg3dx_core::AssetHrefKind::Relative(norm) if !norm.is_empty() => norm,
+        _ => href.to_string(),
+    };
+    let bytes = resolve_asset(assets, &href)
         .ok_or_else(|| Error::Gltf(format!("asset not found in package: {href}")))?;
 
     let (document, buffers, _images) =
