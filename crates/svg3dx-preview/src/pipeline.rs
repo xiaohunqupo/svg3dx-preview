@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::mesh::mesh_evaluation;
 use crate::options::PreviewOptions;
 use crate::render::{encode_png, rasterize_scene, Camera};
+use crate::style::MaterialLibrary;
 
 /// PNG bytes plus evaluation warnings from svg3dx-core.
 #[derive(Debug, Clone)]
@@ -66,10 +67,11 @@ pub fn preview_document_bytes(
         opts.quality.ssaa_factor(),
     );
     let png = encode_png(&fb)?;
-    Ok(PreviewOutput {
-        png,
-        warnings: update.result.warnings,
-    })
+    let mut warnings = update.result.warnings;
+    warnings.extend(
+        MaterialLibrary::from_descs(&update.result.materials).map_warnings,
+    );
+    Ok(PreviewOutput { png, warnings })
 }
 
 /// Render a file on disk to PNG (+ warnings).

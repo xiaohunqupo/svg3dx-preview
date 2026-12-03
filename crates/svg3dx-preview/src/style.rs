@@ -12,15 +12,21 @@ pub struct Appearance {
 
 pub struct MaterialLibrary {
     custom: IndexMap<String, MaterialDesc>,
+    pub map_warnings: Vec<String>,
 }
 
 impl MaterialLibrary {
     pub fn from_descs(materials: &[MaterialDesc]) -> Self {
         let mut custom = IndexMap::new();
+        let mut map_warnings = Vec::new();
         for m in materials {
             custom.insert(m.id.clone(), m.clone());
+            warn_maps(m, &mut map_warnings);
         }
-        Self { custom }
+        Self {
+            custom,
+            map_warnings,
+        }
     }
 
     pub fn resolve(&self, styles: &IndexMap<String, Value>) -> Appearance {
@@ -33,22 +39,36 @@ impl MaterialLibrary {
             .get("--material")
             .map(value_as_string)
             .unwrap_or_else(|| "default".into());
-        let (mat_color, metalness, roughness) = self.material_props(&mat_ref);
+        let (mat_color, metalness, roughness, emissive, transmission) =
+            self.material_props(&mat_ref);
+        // Soft-raster approximation: add emissive into base color; transmission
+        // lowers alpha (preview has no MeshPhysical path).
+        let rgb = [
+            (fill[0] * mat_color[0] + emissive[0]).clamp(0.0, 1.0),
+            (fill[1] * mat_color[1] + emissive[1]).clamp(0.0, 1.0),
+            (fill[2] * mat_color[2] + emissive[2]).clamp(0.0, 1.0),
+        ];
+        let alpha = (fill[3] * mat_color[3] * opacity * (1.0 - transmission * 0.75))
+            .clamp(0.05, 1.0);
         Appearance {
-            color: [
-                (fill[0] * mat_color[0]).clamp(0.0, 1.0),
-                (fill[1] * mat_color[1]).clamp(0.0, 1.0),
-                (fill[2] * mat_color[2]).clamp(0.0, 1.0),
-                (fill[3] * mat_color[3] * opacity).clamp(0.0, 1.0),
-            ],
+            color: [rgb[0], rgb[1], rgb[2], alpha],
             metalness,
-            roughness,
+            roughness: if transmission > 0.0 {
+                roughness.min(0.2)
+            } else {
+                roughness
+            },
         }
     }
 
-    fn material_props(&self, refer: &str) -> ([f32; 4], f32, f32) {
+    fn material_props(&self, refer: &str) -> ([f32; 4], f32, f32, [f32; 3], f32) {
         let id = parse_material_ref(refer);
         if let Some(m) = self.custom.get(&id) {
+            let e = [
+                (m.emissive[0] * m.emissive_intensity) as f32,
+                (m.emissive[1] * m.emissive_intensity) as f32,
+                (m.emissive[2] * m.emissive_intensity) as f32,
+            ];
             return (
                 [
                     m.color[0] as f32,
@@ -58,9 +78,11 @@ impl MaterialLibrary {
                 ],
                 m.metalness as f32,
                 m.roughness as f32,
+                e,
+                m.transmission.clamp(0.0, 1.0) as f32,
             );
         }
-        match id.as_str() {
+        let (c, metal, rough) = match id.as_str() {
             "steel" => ([0.56, 0.57, 0.58, 1.0], 1.0, 0.35),
             "stainless" => ([0.7, 0.7, 0.72, 1.0], 1.0, 0.25),
             "aluminum" => ([0.91, 0.92, 0.92, 1.0], 1.0, 0.3),
@@ -72,6 +94,27 @@ impl MaterialLibrary {
             "glass" => ([0.9, 0.95, 1.0, 0.25], 0.0, 0.05),
             "wood" => ([0.55, 0.35, 0.18, 1.0], 0.0, 0.75),
             _ => ([1.0, 1.0, 1.0, 1.0], 0.0, 0.6),
+        };
+        (c, metal, rough, [0.0, 0.0, 0.0], 0.0)
+    }
+}
+
+fn warn_maps(m: &MaterialDesc, out: &mut Vec<String>) {
+    let maps = [
+        ("colorMap", &m.color_map),
+        ("metalnessMap", &m.metalness_map),
+        ("roughnessMap", &m.roughness_map),
+        ("emissiveMap", &m.emissive_map),
+        ("normalMap", &m.normal_map),
+        ("occlusionMap", &m.occlusion_map),
+        ("ormMap", &m.orm_map),
+    ];
+    for (name, slot) in maps {
+        if slot.is_some() {
+            out.push(format!(
+                "preview ignores material '{id}' {name} (no texture sampling)",
+                id = m.id
+            ));
         }
     }
 }
