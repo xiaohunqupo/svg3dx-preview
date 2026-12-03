@@ -32,7 +32,6 @@ pub fn mesh_solid(
         | PrimitiveKind::Arc
         | PrimitiveKind::Path
         | PrimitiveKind::Gltf
-        | PrimitiveKind::Point
         | PrimitiveKind::Other => None,
     }
 }
@@ -58,11 +57,27 @@ pub fn mesh_aabb_placeholder(params: &IndexMap<String, Value>, color: [f32; 4]) 
     mesh
 }
 
+fn has_param(params: &IndexMap<String, Value>, key: &str) -> bool {
+    params.contains_key(key)
+}
+
 fn num(params: &IndexMap<String, Value>, key: &str, fallback: f64) -> f64 {
     params
         .get(key)
         .and_then(|v| v.as_number())
         .unwrap_or(fallback)
+}
+
+/// Match viewer: rotate Y-up cylinder/cone to +Z, then put the bottom face at z=0.
+fn orient_y_cylinder_to_z_bottom(mesh: &mut TriangleMesh, height: f32) {
+    let half = std::f32::consts::FRAC_PI_4;
+    let (s, c) = (half.sin(), half.cos());
+    mesh.transform(Mat4::from_quat_trans(s, 0.0, 0.0, c, Vec3::ZERO));
+    mesh.transform(Mat4::from_translation(Vec3::new(0.0, 0.0, height * 0.5)));
+}
+
+fn settle_z_bottom_at_origin(mesh: &mut TriangleMesh, height: f32) {
+    mesh.transform(Mat4::from_translation(Vec3::new(0.0, 0.0, height * 0.5)));
 }
 
 fn vec3(params: &IndexMap<String, Value>, key: &str, fallback: [f64; 3]) -> Vec3 {
@@ -161,13 +176,20 @@ fn mesh_cylinder(
     quality: PreviewQuality,
 ) -> TriangleMesh {
     let d = num(params, "diameter", 1.0).max(1e-6) as f32;
-    let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
-    let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
-    let height = bottom.sub(top).length().max(1e-6);
     let segs = quality.cylinder_segments();
-    let mut mesh = cylinder_y(d * 0.5, d * 0.5, height, segs, true, color);
-    align_axis_y(&mut mesh, bottom, top);
-    mesh
+    if has_param(params, "bottomCenterPt") || has_param(params, "topCenterPt") {
+        let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
+        let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
+        let height = bottom.sub(top).length().max(1e-6);
+        let mut mesh = cylinder_y(d * 0.5, d * 0.5, height, segs, true, color);
+        align_axis_y(&mut mesh, bottom, top);
+        mesh
+    } else {
+        let height = num(params, "height", 1.0).max(1e-6) as f32;
+        let mut mesh = cylinder_y(d * 0.5, d * 0.5, height, segs, true, color);
+        orient_y_cylinder_to_z_bottom(&mut mesh, height);
+        mesh
+    }
 }
 
 fn mesh_cone(
@@ -177,14 +199,21 @@ fn mesh_cone(
 ) -> TriangleMesh {
     let bottom_d = num(params, "bottomDiameter", 1.0).max(0.0) as f32;
     let top_d = num(params, "topDiameter", 0.0).max(0.0) as f32;
-    let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
-    let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
-    let height = bottom.sub(top).length().max(1e-6);
     let segs = quality.cylinder_segments();
     // THREE CylinderGeometry(radiusTop, radiusBottom, height)
-    let mut mesh = cylinder_y(top_d * 0.5, bottom_d * 0.5, height, segs, true, color);
-    align_axis_y(&mut mesh, bottom, top);
-    mesh
+    if has_param(params, "bottomCenterPt") || has_param(params, "topCenterPt") {
+        let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
+        let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
+        let height = bottom.sub(top).length().max(1e-6);
+        let mut mesh = cylinder_y(top_d * 0.5, bottom_d * 0.5, height, segs, true, color);
+        align_axis_y(&mut mesh, bottom, top);
+        mesh
+    } else {
+        let height = num(params, "height", 1.0).max(1e-6) as f32;
+        let mut mesh = cylinder_y(top_d * 0.5, bottom_d * 0.5, height, segs, true, color);
+        orient_y_cylinder_to_z_bottom(&mut mesh, height);
+        mesh
+    }
 }
 
 fn cylinder_y(
@@ -300,10 +329,18 @@ fn mesh_sector_cylinder(
     quality: PreviewQuality,
 ) -> TriangleMesh {
     let d = num(params, "diameter", 1.0).max(1e-6) as f32;
-    let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
-    let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
     let angle_deg = num(params, "angle", 360.0).clamp(0.0, 360.0) as f32;
-    let height = bottom.sub(top).length().max(1e-6);
+    let legacy_axis =
+        has_param(params, "bottomCenterPt") || has_param(params, "topCenterPt");
+    let (bottom, top, height) = if legacy_axis {
+        let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
+        let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
+        let height = bottom.sub(top).length().max(1e-6);
+        (bottom, top, height)
+    } else {
+        let height = num(params, "height", 1.0).max(1e-6) as f32;
+        (Vec3::ZERO, Vec3::Z, height)
+    };
     let segs = ((quality.cylinder_segments() as f32) * (angle_deg / 360.0).max(0.05))
         .ceil()
         .max(3.0) as u32;
@@ -375,7 +412,11 @@ fn mesh_sector_cylinder(
         push_radial(&mut mesh, 0.0, true);
         push_radial(&mut mesh, angle_deg.to_radians(), false);
     }
-    align_axis_z(&mut mesh, bottom, top);
+    if legacy_axis {
+        align_axis_z(&mut mesh, bottom, top);
+    } else {
+        settle_z_bottom_at_origin(&mut mesh, height);
+    }
     mesh
 }
 
