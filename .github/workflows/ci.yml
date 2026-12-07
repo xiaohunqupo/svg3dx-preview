@@ -1,0 +1,125 @@
+# Build pipeline aligned with scripts/build-release.ps1:
+#   tests → CLI → C ABI → cbindgen check → dump_preview → CLI smoke → wasm-pack → artifacts
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: preview-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/svg3dx-preview/target
+  SVG3DX_ROOT: ${{ github.workspace }}/svg3dx
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: svg3dx-preview
+
+    steps:
+      - name: Checkout svg3dx-preview
+        uses: actions/checkout@v4
+        with:
+          path: svg3dx-preview
+
+      - name: Checkout svg3dx-core (path dependency)
+        uses: actions/checkout@v4
+        with:
+          repository: xiaohunqupo/svg3dx-core
+          path: svg3dx-core
+
+      - name: Checkout svg3dx (samples for integration tests)
+        uses: actions/checkout@v4
+        with:
+          repository: xiaohunqupo/svg3dx
+          path: svg3dx
+
+      - name: Setup Rust (native + wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            svg3dx-preview/target/
+          key: ${{ runner.os }}-cargo-preview-${{ hashFiles('svg3dx-preview/Cargo.toml', 'svg3dx-preview/Cargo.lock', 'svg3dx-preview/crates/**/Cargo.toml', 'svg3dx-core/Cargo.toml', 'svg3dx-core/crates/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-preview-
+
+      - name: Install wasm-pack + cbindgen
+        run: |
+          command -v wasm-pack >/dev/null 2>&1 || cargo install wasm-pack --locked
+          command -v cbindgen >/dev/null 2>&1 || cargo install cbindgen --locked
+        working-directory: ${{ github.workspace }}
+
+      - name: cargo test (svg3dx-preview)
+        run: cargo test -p svg3dx-preview
+
+      - name: cargo build CLI + C ABI
+        run: |
+          cargo build -p svg3dx-preview-cli --release
+          cargo build -p svg3dx-preview-ffi-c --release
+
+      - name: cbindgen header drift check
+        run: bash ./scripts/generate-c-header.sh --check
+
+      - name: Configure CMake (dump_preview)
+        run: cmake -S cpp -B cpp/build
+
+      - name: Build dump_preview
+        run: cmake --build cpp/build --config Release
+
+      - name: Smoke CLI preview against sample
+        run: |
+          CLI="$CARGO_TARGET_DIR/release/svg3dx-preview-cli"
+          SAMPLE="$SVG3DX_ROOT/samples/draft-0.2/draft-0.2-box.svg3dx"
+          OUT="$RUNNER_TEMP/preview-smoke.png"
+          test -f "$CLI"
+          test -f "$SAMPLE"
+          "$CLI" "$SAMPLE" -o "$OUT" --quality fast --size 256
+          test -s "$OUT"
+          file "$OUT"
+
+      - name: Smoke dump_preview against sample
+        run: |
+          DLL="$CARGO_TARGET_DIR/release/libsvg3dx_preview.so"
+          SAMPLE="$SVG3DX_ROOT/samples/draft-0.2/draft-0.2-box.svg3dx"
+          OUT="$RUNNER_TEMP/dump-preview-smoke.png"
+          test -f "$DLL"
+          test -f "$SAMPLE"
+          ./cpp/build/dump_preview "$SAMPLE" -o "$OUT" --dll "$DLL" --quality fast --size 256
+          test -s "$OUT"
+
+      - name: wasm-pack → pkg/
+        run: |
+          wasm-pack build crates/svg3dx-preview-ffi-wasm \
+            --target bundler \
+            --out-dir pkg \
+            --out-name svg3dx_preview_ffi_wasm
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: svg3dx-preview-artifacts
+          path: |
+            svg3dx-preview/pkg
+            svg3dx-preview/cpp/include/svg3dx_preview.h
+            svg3dx-preview/target/release/libsvg3dx_preview.so
+            svg3dx-preview/target/release/svg3dx-preview-cli
+            svg3dx-preview/cpp/build/dump_preview
+          if-no-files-found: error

@@ -1,6 +1,15 @@
+<p align="center">
+  <img src="assets/title.png" alt="svg 3dx preview" width="360"/>
+</p>
+
 # svg3dx-preview
 
 [中文](README.zh-CN.md) | English
+
+[![crates.io](https://img.shields.io/crates/v/svg3dx-preview.svg)](https://crates.io/crates/svg3dx-preview)
+[![docs.rs](https://docs.rs/svg3dx-preview/badge.svg)](https://docs.rs/svg3dx-preview)
+[![CI](https://github.com/xiaohunqupo/svg3dx-preview/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaohunqupo/svg3dx-preview/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MIT)
 
 Headless **PNG preview** library for svg3dx: open `.svg3dx` / `.svg3dxz`, evaluate via [svg3dx-core](https://github.com/xiaohunqupo/svg3dx-core), mesh + CPU-rasterize to PNG. Ships a CLI plus **WASM** and **C ABI** — **no Node.js**.
 
@@ -46,6 +55,7 @@ Boolean ops are drawn as stacked operands (**no real CSG**). Full solids/boolean
 
 ```
 svg3dx-preview/
+├── assets/                     # Logo and title artwork
 ├── crates/
 │   ├── svg3dx-preview/         # open → mesh → raster → PNG
 │   ├── svg3dx-preview-cli/     # svg3dx-preview-cli
@@ -78,6 +88,17 @@ cargo build -p svg3dx-preview-ffi-c --release
 wasm-pack build crates/svg3dx-preview-ffi-wasm --target bundler --out-dir pkg --out-name svg3dx_preview_ffi_wasm
 cmake -S cpp -B cpp/build && cmake --build cpp/build --config Release
 ```
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) on `main` / PR:
+
+1. Checkout sibling `svg3dx-core` (path dep) + `svg3dx` (samples)
+2. `cargo test` + release CLI / C ABI builds
+3. `./scripts/generate-c-header.sh --check` (header drift)
+4. CMake `dump_preview` + CLI smoke against the official box sample
+5. `wasm-pack` → `pkg/`
+6. Upload `pkg/`, `svg3dx_preview.h`, `.so`, CLI, `dump_preview`
 
 ## CLI
 

@@ -1,6 +1,15 @@
+<p align="center">
+  <img src="assets/title.png" alt="svg 3dx preview" width="360"/>
+</p>
+
 # svg3dx-preview
 
 [English](README.md) | 中文
+
+[![crates.io](https://img.shields.io/crates/v/svg3dx-preview.svg)](https://crates.io/crates/svg3dx-preview)
+[![docs.rs](https://docs.rs/svg3dx-preview/badge.svg)](https://docs.rs/svg3dx-preview)
+[![CI](https://github.com/xiaohunqupo/svg3dx-preview/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaohunqupo/svg3dx-preview/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MIT)
 
 svg3dx **无头 PNG 预览**库：打开 `.svg3dx` / `.svg3dxz`，经 [svg3dx-core](https://github.com/xiaohunqupo/svg3dx-core) 求值，网格化 + CPU 光栅输出 PNG。提供 CLI，以及 **WASM** / **C ABI** — **不依赖 Node.js**。
 
@@ -46,6 +55,7 @@ svg3dx **无头 PNG 预览**库：打开 `.svg3dx` / `.svg3dxz`，经 [svg3dx-co
 
 ```
 svg3dx-preview/
+├── assets/                     # Logo 与标题图
 ├── crates/
 │   ├── svg3dx-preview/         # open → mesh → raster → PNG
 │   ├── svg3dx-preview-cli/     # svg3dx-preview-cli
@@ -78,6 +88,17 @@ cargo build -p svg3dx-preview-ffi-c --release
 wasm-pack build crates/svg3dx-preview-ffi-wasm --target bundler --out-dir pkg --out-name svg3dx_preview_ffi_wasm
 cmake -S cpp -B cpp/build && cmake --build cpp/build --config Release
 ```
+
+## CI
+
+GitHub Actions（`.github/workflows/ci.yml`）在 `main` / PR 上：
+
+1. 检出并列仓 `svg3dx-core`（path 依赖）+ `svg3dx`（samples）
+2. `cargo test` + release CLI / C ABI
+3. `./scripts/generate-c-header.sh --check`（头文件漂移检查）
+4. CMake `dump_preview` + CLI 对官方 box 示例冒烟
+5. `wasm-pack` → `pkg/`
+6. 上传 `pkg/`、`svg3dx_preview.h`、`.so`、CLI、`dump_preview`
 
 ## CLI
 
