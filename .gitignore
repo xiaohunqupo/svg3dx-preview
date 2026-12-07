@@ -10,6 +10,7 @@
 *.swp
 /pkg/
 /cpp/build/
+/dist/
 /out/
 **/*.png
 !assets/**

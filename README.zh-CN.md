@@ -100,6 +100,17 @@ GitHub Actions（`.github/workflows/ci.yml`）在 `main` / PR 上：
 5. `wasm-pack` → `pkg/`
 6. 上传 `pkg/`、`svg3dx_preview.h`、`.so`、CLI、`dump_preview`
 
+## Releases（原生二进制）
+
+推送 `v*` 标签会跑 [`.github/workflows/release.yml`](.github/workflows/release.yml)，在 **GitHub Actions** 的 Windows / Linux runner 上编译（不是本机），并把 zip 挂到 [GitHub Release](https://github.com/xiaohunqupo/svg3dx-preview/releases)：
+
+| 附件 | 内容 |
+|------|------|
+| `svg3dx-preview-v*-windows-x64.zip` | `svg3dx_preview.dll` + import lib + CLI + `dump_preview.exe` + header |
+| `svg3dx-preview-v*-linux-x64.zip` | `libsvg3dx_preview.so` + CLI + `dump_preview` + header |
+
+发版顺序：打 tag → 等 Release 附件 → `cargo publish -p svg3dx-preview`。补发可用 Actions **workflow_dispatch** 填 tag。
+
 ## CLI
 
 ```powershell

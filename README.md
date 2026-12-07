@@ -100,6 +100,17 @@ GitHub Actions (`.github/workflows/ci.yml`) on `main` / PR:
 5. `wasm-pack` → `pkg/`
 6. Upload `pkg/`, `svg3dx_preview.h`, `.so`, CLI, `dump_preview`
 
+## Releases (native binaries)
+
+Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml) on **GitHub Actions** (Windows + Linux runners — not your laptop) and attaches zips to the [GitHub Release](https://github.com/xiaohunqupo/svg3dx-preview/releases):
+
+| Asset | Contents |
+|-------|----------|
+| `svg3dx-preview-v*-windows-x64.zip` | `svg3dx_preview.dll` + import lib + CLI + `dump_preview.exe` + header |
+| `svg3dx-preview-v*-linux-x64.zip` | `libsvg3dx_preview.so` + CLI + `dump_preview` + header |
+
+Publish order: tag → wait for Release assets → `cargo publish -p svg3dx-preview`. Re-run / backfill via Actions **workflow_dispatch** with the tag name.
+
 ## CLI
 
 ```powershell
