@@ -40,6 +40,8 @@ Smoke:
   ./bin/svg3dx-preview-cli path/to/file.svg3dx -o out.png --quality fast --size 256
   ./bin/dump_preview path/to/file.svg3dx -o out.png --dll ./lib/libsvg3dx_preview.so
 
+Toolchain: ${TOOLCHAIN_NOTE:-unspecified}
+
 Docs: https://github.com/xiaohunqupo/svg3dx-preview
 crates.io: https://crates.io/crates/svg3dx-preview
 EOF

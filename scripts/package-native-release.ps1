@@ -50,6 +50,8 @@ Smoke:
   .\bin\svg3dx-preview-cli.exe path\to\file.svg3dx -o out.png --quality fast --size 256
   .\bin\dump_preview.exe path\to\file.svg3dx -o out.png --dll .\bin\svg3dx_preview.dll
 
+Toolchain: $(if ($env:TOOLCHAIN_NOTE) { $env:TOOLCHAIN_NOTE } else { "unspecified" })
+
 Docs: https://github.com/xiaohunqupo/svg3dx-preview
 crates.io: https://crates.io/crates/svg3dx-preview
 "@ | Set-Content -Encoding utf8 (Join-Path $Stage "README.txt")
