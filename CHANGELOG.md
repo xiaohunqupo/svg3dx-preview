@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-08
+
+### Changed
+
+- Depends on `svg3dx-core` 0.2.7
+
 ## [0.2.6] - 2026-12-07
 
 ### Changed
@@ -79,6 +85,7 @@ Aligned with svg3dx draft 0.2 via `svg3dx-core` 0.2.0. Positioning points are no
 - Active-model `<s3dx:use>` transforms; glTF Y-up → Z-up + default scene walk
 - Curve tubes for `line` / `arc` / `path`; solid primitives; construct AABB placeholders
 
+[0.2.7]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.3...v0.2.4
