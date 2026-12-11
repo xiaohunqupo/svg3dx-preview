@@ -7,7 +7,7 @@ use svg3dx_core::{PrimitiveKind, Value};
 use crate::math::{Mat4, Vec3};
 use crate::mesh::section::{
     as_bool, path_points_3d_quality, revolve_default_xf, ring_centroid, section_frame,
-    section_map, section_polylines_2d, section_ring_3d_posed, section_rings_3d, ParentPose,
+    section_map, section_polylines_2d, section_ring_3d_posed, section_rings_3d_posed, ParentPose,
 };
 use crate::mesh::types::TriangleMesh;
 use crate::options::PreviewQuality;
@@ -62,8 +62,9 @@ fn mesh_extrude(
         },
         x_dir: vec3_param(params, "xDir", [1.0, 0.0, 0.0]),
     };
-    let ring = section_ring_3d_posed(section, quality, parent)?;
-    if ring.len() < 3 {
+    // One extruded island per closed ring / path subpath (viewer-aligned; no CSG holes).
+    let rings = section_rings_3d_posed(section, quality, true, parent);
+    if rings.is_empty() {
         return None;
     }
     let length = num(params, "length", 1.0).max(1e-6) as f32;
@@ -77,20 +78,29 @@ fn mesh_extrude(
     } else {
         dir = dir.normalize();
     }
-    let top: Vec<Vec3> = ring.iter().map(|p| p.add(dir.scale(length))).collect();
     let mut mesh = TriangleMesh::empty(color);
-    let o = ring_centroid(&ring);
-    let ot = o.add(dir.scale(length));
-    let n_bot = dir.scale(-1.0);
-    let n_top = dir;
-    let m = ring.len();
-    for i in 0..m {
-        let j = (i + 1) % m;
-        mesh.push_tri(o, ring[j], ring[i], n_bot);
-        mesh.push_tri(ot, top[i], top[j], n_top);
-        mesh.push_quad(ring[i], ring[j], top[j], top[i]);
+    for ring in rings {
+        if ring.len() < 3 {
+            continue;
+        }
+        let top: Vec<Vec3> = ring.iter().map(|p| p.add(dir.scale(length))).collect();
+        let o = ring_centroid(&ring);
+        let ot = o.add(dir.scale(length));
+        let n_bot = dir.scale(-1.0);
+        let n_top = dir;
+        let m = ring.len();
+        for i in 0..m {
+            let j = (i + 1) % m;
+            mesh.push_tri(o, ring[j], ring[i], n_bot);
+            mesh.push_tri(ot, top[i], top[j], n_top);
+            mesh.push_quad(ring[i], ring[j], top[j], top[i]);
+        }
     }
-    Some(mesh)
+    if mesh.indices.is_empty() {
+        None
+    } else {
+        Some(mesh)
+    }
 }
 
 fn mesh_revolve(
@@ -1623,9 +1633,6 @@ fn initial_normal(t: Vec3) -> Vec3 {
 }
 
 const SWEEP_COPLANAR_DOT: f32 = 1e-3;
-/// cos(30°) — below this, section is clearly not perpendicular (viewer warns; preview keeps threshold for parity).
-#[allow(dead_code)]
-const SWEEP_TILT_WARN_DOT: f32 = 0.866_025_4;
 
 struct SectionAttitude {
     align: f32,
@@ -1899,15 +1906,3 @@ fn skin_rows(rows: &[Vec<Vec3>], color: [f32; 4], outward: bool) -> TriangleMesh
     mesh
 }
 
-/// Section AABB extent helper for placeholders (unused externally for now).
-#[allow(dead_code)]
-pub fn section_extent(section: &IndexMap<String, Value>, quality: PreviewQuality) -> f32 {
-    let rings = section_rings_3d(section, quality, false);
-    let mut max_r = 1.0f32;
-    for r in rings {
-        for p in r {
-            max_r = max_r.max(p.length());
-        }
-    }
-    max_r
-}

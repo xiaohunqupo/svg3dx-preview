@@ -46,7 +46,7 @@ Parse/evaluate is reused from core only. Meshing, camera (viewer iso), lighting,
 
 | Mode | Use | Behavior |
 |------|-----|----------|
-| **fast** | thumbnails | Lower tessellation; constructs / package-less glTF → AABB placeholders |
+| **fast** | thumbnails | Lower tessellation; glTF → AABB placeholders |
 | **near** | higher-fidelity stills | Denser solids; loads glTF from `.svg3dxz` assets (Y-up → Z-up) |
 
 Boolean ops are drawn as stacked operands (**no real CSG**). Full solids/booleans belong to CAD hosts (OCCT, etc.). Curves (line / arc / path) are drawn as screen-space strokes (like the viewer’s `THREE.Line`), not tubes.

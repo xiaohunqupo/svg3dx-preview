@@ -66,7 +66,7 @@ fn main() -> ExitCode {
         quality,
         width: args.width.unwrap_or(args.size).max(1),
         height: args.height.unwrap_or(args.size).max(1),
-        background: [232, 236, 241, 255],
+        background: PreviewOptions::default().background,
         params,
         model: args.model,
     };

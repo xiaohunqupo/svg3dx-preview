@@ -18,6 +18,7 @@ pub struct SectionFrame {
     pub origin: Vec3,
     pub x: Vec3,
     pub y: Vec3,
+    /// Section normal (same as frame Z before transform).
     #[allow(dead_code)]
     pub z: Vec3,
     pub transform: Mat4,
@@ -125,19 +126,9 @@ pub fn section_polylines_2d(
     let mut out = Vec::new();
     for s in shapes {
         let Value::Map(map) = s else { continue };
-        if let Some(poly) = shape_to_polyline2(map, segs) {
-            out.push(poly);
-        }
+        out.extend(shape_to_polylines2(map, segs));
     }
     out
-}
-
-pub fn section_rings_3d(
-    section: &IndexMap<String, Value>,
-    quality: PreviewQuality,
-    force_closed: bool,
-) -> Vec<Vec<Vec3>> {
-    section_rings_3d_posed(section, quality, force_closed, ParentPose::default())
 }
 
 pub fn section_rings_3d_posed(
@@ -177,15 +168,6 @@ pub fn section_rings_3d_posed(
     rings
 }
 
-/// First closed ring, or None.
-#[allow(dead_code)]
-pub fn section_ring_3d(
-    section: &IndexMap<String, Value>,
-    quality: PreviewQuality,
-) -> Option<Vec<Vec3>> {
-    section_rings_3d(section, quality, true).into_iter().next()
-}
-
 pub fn section_ring_3d_posed(
     section: &IndexMap<String, Value>,
     quality: PreviewQuality,
@@ -196,7 +178,7 @@ pub fn section_ring_3d_posed(
         .next()
 }
 
-fn shape_to_polyline2(map: &IndexMap<String, Value>, circle_segs: u32) -> Option<Polyline2> {
+fn shape_to_polylines2(map: &IndexMap<String, Value>, circle_segs: u32) -> Vec<Polyline2> {
     let tag = map
         .get("tag")
         .and_then(|v| match v {
@@ -206,11 +188,16 @@ fn shape_to_polyline2(map: &IndexMap<String, Value>, circle_segs: u32) -> Option
         .unwrap_or("");
     match tag {
         "path" => {
-            let d = map.get("d").and_then(|v| match v {
+            let Some(d) = map.get("d").and_then(|v| match v {
                 Value::String(s) => Some(s.as_str()),
                 _ => None,
-            })?;
-            Some(parse_svg_path2d(d, circle_segs))
+            }) else {
+                return Vec::new();
+            };
+            parse_svg_path_subpaths2d(d, circle_segs)
+                .into_iter()
+                .filter(|p| p.points.len() >= 2)
+                .collect()
         }
         "circle" => {
             let cx = num(map, "cx", 0.0) as f32;
@@ -221,10 +208,10 @@ fn shape_to_polyline2(map: &IndexMap<String, Value>, circle_segs: u32) -> Option
                 let a = TAU * i as f32 / circle_segs as f32;
                 pts.push((cx + a.cos() * r, cy + a.sin() * r));
             }
-            Some(Polyline2 {
+            vec![Polyline2 {
                 points: pts,
                 closed: true,
-            })
+            }]
         }
         "ellipse" => {
             let cx = num(map, "cx", 0.0) as f32;
@@ -236,32 +223,32 @@ fn shape_to_polyline2(map: &IndexMap<String, Value>, circle_segs: u32) -> Option
                 let a = TAU * i as f32 / circle_segs as f32;
                 pts.push((cx + a.cos() * rx, cy + a.sin() * ry));
             }
-            Some(Polyline2 {
+            vec![Polyline2 {
                 points: pts,
                 closed: true,
-            })
+            }]
         }
         "rect" => {
             let x = num(map, "x", 0.0) as f32;
             let y = num(map, "y", 0.0) as f32;
             let w = num(map, "width", 1.0) as f32;
             let h = num(map, "height", 1.0) as f32;
-            Some(Polyline2 {
+            vec![Polyline2 {
                 points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
                 closed: true,
-            })
+            }]
         }
         "polygon" | "polyline" => {
             let pts = parse_points_attr(map.get("points"));
             if pts.len() < 2 {
-                return None;
+                return Vec::new();
             }
-            Some(Polyline2 {
+            vec![Polyline2 {
                 points: pts,
                 closed: tag == "polygon",
-            })
+            }]
         }
-        _ => None,
+        _ => Vec::new(),
     }
 }
 
@@ -290,26 +277,66 @@ fn parse_points_attr(v: Option<&Value>) -> Vec<(f32, f32)> {
     }
 }
 
-/// Minimal SVG path: M/L/H/V/Z + C/c (cubic) sampled.
-pub fn parse_svg_path2d(d: &str, curve_segs: u32) -> Polyline2 {
+/// SVG path → one polyline per subpath (split on `M`/`m`).
+/// Supports M/L/H/V/Z plus C/S/Q/T/A (and relative forms), aligned with viewer.
+pub fn parse_svg_path_subpaths2d(d: &str, curve_segs: u32) -> Vec<Polyline2> {
     let tokens = tokenize_path(d);
+    let segs = curve_segs.max(4).min(24);
+    let mut subpaths: Vec<Polyline2> = Vec::new();
     let mut points: Vec<(f32, f32)> = Vec::new();
     let mut closed = false;
+    let mut invalid = false;
     let mut i = 0usize;
     let mut cx = 0.0f32;
     let mut cy = 0.0f32;
     let mut start_x = 0.0f32;
     let mut start_y = 0.0f32;
+    let mut last_cx = 0.0f32;
+    let mut last_cy = 0.0f32;
+    let mut last_was_cubic = false;
+    let mut last_was_quad = false;
     let mut cmd = 'M';
-    let segs = curve_segs.max(4);
 
-    let push = |x: f32, y: f32, pts: &mut Vec<(f32, f32)>| {
+    let push = |x: f32, y: f32, pts: &mut Vec<(f32, f32)>, invalid: &mut bool| {
+        if !x.is_finite() || !y.is_finite() {
+            *invalid = true;
+            return;
+        }
         if let Some(&(lx, ly)) = pts.last() {
             if (lx - x).abs() < 1e-8 && (ly - y).abs() < 1e-8 {
                 return;
             }
         }
         pts.push((x, y));
+    };
+
+    let finish = |pts: &mut Vec<(f32, f32)>,
+                  closed: &mut bool,
+                  invalid: &mut bool,
+                  out: &mut Vec<Polyline2>| {
+        if *invalid {
+            pts.clear();
+            *closed = false;
+            *invalid = false;
+            return;
+        }
+        if pts.len() >= 2 {
+            let (fx, fy) = pts[0];
+            let (lx, ly) = *pts.last().unwrap();
+            if (fx - lx).abs() < 1e-6 && (fy - ly).abs() < 1e-6 {
+                pts.pop();
+                *closed = true;
+            }
+        }
+        if pts.len() >= 2 {
+            out.push(Polyline2 {
+                points: std::mem::take(pts),
+                closed: *closed,
+            });
+        } else {
+            pts.clear();
+        }
+        *closed = false;
     };
 
     while i < tokens.len() {
@@ -323,11 +350,16 @@ pub fn parse_svg_path2d(d: &str, curve_segs: u32) -> Polyline2 {
                 let (x, y) = read_xy(&tokens, &mut i);
                 let nx = if rel { cx + x } else { x };
                 let ny = if rel { cy + y } else { y };
-                push(nx, ny, &mut points);
+                if !points.is_empty() {
+                    finish(&mut points, &mut closed, &mut invalid, &mut subpaths);
+                }
+                push(nx, ny, &mut points, &mut invalid);
                 cx = nx;
                 cy = ny;
                 start_x = nx;
                 start_y = ny;
+                last_was_cubic = false;
+                last_was_quad = false;
                 cmd = if rel { 'l' } else { 'L' };
             }
             'L' | 'l' => {
@@ -335,23 +367,29 @@ pub fn parse_svg_path2d(d: &str, curve_segs: u32) -> Polyline2 {
                 let (x, y) = read_xy(&tokens, &mut i);
                 let nx = if rel { cx + x } else { x };
                 let ny = if rel { cy + y } else { y };
-                push(nx, ny, &mut points);
+                push(nx, ny, &mut points, &mut invalid);
                 cx = nx;
                 cy = ny;
+                last_was_cubic = false;
+                last_was_quad = false;
             }
             'H' | 'h' => {
                 let rel = cmd == 'h';
                 let x = read_num(&tokens, &mut i);
                 let nx = if rel { cx + x } else { x };
-                push(nx, cy, &mut points);
+                push(nx, cy, &mut points, &mut invalid);
                 cx = nx;
+                last_was_cubic = false;
+                last_was_quad = false;
             }
             'V' | 'v' => {
                 let rel = cmd == 'v';
                 let y = read_num(&tokens, &mut i);
                 let ny = if rel { cy + y } else { y };
-                push(cx, ny, &mut points);
+                push(cx, ny, &mut points, &mut invalid);
                 cy = ny;
+                last_was_cubic = false;
+                last_was_quad = false;
             }
             'C' | 'c' => {
                 let rel = cmd == 'c';
@@ -367,19 +405,129 @@ pub fn parse_svg_path2d(d: &str, curve_segs: u32) -> Polyline2 {
                 for k in 1..=segs {
                     let t = k as f32 / segs as f32;
                     let (px, py) = cubic(cx, cy, ax1, ay1, ax2, ay2, ax, ay, t);
-                    push(px, py, &mut points);
+                    push(px, py, &mut points, &mut invalid);
                 }
+                last_cx = ax2;
+                last_cy = ay2;
                 cx = ax;
                 cy = ay;
+                last_was_cubic = true;
+                last_was_quad = false;
+            }
+            'S' | 's' => {
+                let rel = cmd == 's';
+                let (x2, y2) = read_xy(&tokens, &mut i);
+                let (x, y) = read_xy(&tokens, &mut i);
+                let ax1 = if last_was_cubic {
+                    2.0 * cx - last_cx
+                } else {
+                    cx
+                };
+                let ay1 = if last_was_cubic {
+                    2.0 * cy - last_cy
+                } else {
+                    cy
+                };
+                let ax2 = if rel { cx + x2 } else { x2 };
+                let ay2 = if rel { cy + y2 } else { y2 };
+                let ax = if rel { cx + x } else { x };
+                let ay = if rel { cy + y } else { y };
+                for k in 1..=segs {
+                    let t = k as f32 / segs as f32;
+                    let (px, py) = cubic(cx, cy, ax1, ay1, ax2, ay2, ax, ay, t);
+                    push(px, py, &mut points, &mut invalid);
+                }
+                last_cx = ax2;
+                last_cy = ay2;
+                cx = ax;
+                cy = ay;
+                last_was_cubic = true;
+                last_was_quad = false;
+            }
+            'Q' | 'q' => {
+                let rel = cmd == 'q';
+                let (x1, y1) = read_xy(&tokens, &mut i);
+                let (x, y) = read_xy(&tokens, &mut i);
+                let ax1 = if rel { cx + x1 } else { x1 };
+                let ay1 = if rel { cy + y1 } else { y1 };
+                let ax = if rel { cx + x } else { x };
+                let ay = if rel { cy + y } else { y };
+                for k in 1..=segs {
+                    let t = k as f32 / segs as f32;
+                    let (px, py) = quadratic(cx, cy, ax1, ay1, ax, ay, t);
+                    push(px, py, &mut points, &mut invalid);
+                }
+                last_cx = ax1;
+                last_cy = ay1;
+                cx = ax;
+                cy = ay;
+                last_was_cubic = false;
+                last_was_quad = true;
+            }
+            'T' | 't' => {
+                let rel = cmd == 't';
+                let (x, y) = read_xy(&tokens, &mut i);
+                let ax1 = if last_was_quad {
+                    2.0 * cx - last_cx
+                } else {
+                    cx
+                };
+                let ay1 = if last_was_quad {
+                    2.0 * cy - last_cy
+                } else {
+                    cy
+                };
+                let ax = if rel { cx + x } else { x };
+                let ay = if rel { cy + y } else { y };
+                for k in 1..=segs {
+                    let t = k as f32 / segs as f32;
+                    let (px, py) = quadratic(cx, cy, ax1, ay1, ax, ay, t);
+                    push(px, py, &mut points, &mut invalid);
+                }
+                last_cx = ax1;
+                last_cy = ay1;
+                cx = ax;
+                cy = ay;
+                last_was_cubic = false;
+                last_was_quad = true;
+            }
+            'A' | 'a' => {
+                let rel = cmd == 'a';
+                let rx = read_num(&tokens, &mut i);
+                let ry = read_num(&tokens, &mut i);
+                let rot = read_num(&tokens, &mut i);
+                let large = read_num(&tokens, &mut i) != 0.0;
+                let sweep = read_num(&tokens, &mut i) != 0.0;
+                let (x, y) = read_xy(&tokens, &mut i);
+                let ax = if rel { cx + x } else { x };
+                let ay = if rel { cy + y } else { y };
+                sample_arc(
+                    cx,
+                    cy,
+                    rx,
+                    ry,
+                    rot,
+                    large,
+                    sweep,
+                    ax,
+                    ay,
+                    segs,
+                    |px, py| push(px, py, &mut points, &mut invalid),
+                );
+                cx = ax;
+                cy = ay;
+                last_was_cubic = false;
+                last_was_quad = false;
             }
             'Z' | 'z' => {
                 closed = true;
-                push(start_x, start_y, &mut points);
                 cx = start_x;
                 cy = start_y;
+                last_was_cubic = false;
+                last_was_quad = false;
+                finish(&mut points, &mut closed, &mut invalid, &mut subpaths);
             }
             _ => {
-                // Skip unknown command args
                 while i < tokens.len() {
                     if matches!(tokens[i], Token::Cmd(_)) {
                         break;
@@ -389,7 +537,8 @@ pub fn parse_svg_path2d(d: &str, curve_segs: u32) -> Polyline2 {
             }
         }
     }
-    Polyline2 { points, closed }
+    finish(&mut points, &mut closed, &mut invalid, &mut subpaths);
+    subpaths
 }
 
 fn cubic(
@@ -409,6 +558,110 @@ fn cubic(
     let x = uu * u * x0 + 3.0 * uu * t * x1 + 3.0 * u * tt * x2 + tt * t * x3;
     let y = uu * u * y0 + 3.0 * uu * t * y1 + 3.0 * u * tt * y2 + tt * t * y3;
     (x, y)
+}
+
+fn quadratic(x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    (
+        u * u * x0 + 2.0 * u * t * x1 + t * t * x2,
+        u * u * y0 + 2.0 * u * t * y1 + t * t * y2,
+    )
+}
+
+/// Flatten an SVG elliptical arc (endpoint param) into line samples.
+fn sample_arc(
+    x0: f32,
+    y0: f32,
+    rx: f32,
+    ry: f32,
+    x_axis_rot_deg: f32,
+    large_arc: bool,
+    sweep: bool,
+    x: f32,
+    y: f32,
+    segs: u32,
+    mut out: impl FnMut(f32, f32),
+) {
+    if ![x0, y0, rx, ry, x_axis_rot_deg, x, y].iter().all(|v| v.is_finite()) {
+        out(f32::NAN, f32::NAN);
+        return;
+    }
+    if rx == 0.0 || ry == 0.0 {
+        out(x, y);
+        return;
+    }
+    let phi = x_axis_rot_deg.to_radians();
+    let cos_phi = phi.cos();
+    let sin_phi = phi.sin();
+    let mut rx_abs = rx.abs();
+    let mut ry_abs = ry.abs();
+
+    let dx2 = (x0 - x) / 2.0;
+    let dy2 = (y0 - y) / 2.0;
+    let x1p = cos_phi * dx2 + sin_phi * dy2;
+    let y1p = -sin_phi * dx2 + cos_phi * dy2;
+
+    let lambda = (x1p * x1p) / (rx_abs * rx_abs) + (y1p * y1p) / (ry_abs * ry_abs);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx_abs *= s;
+        ry_abs *= s;
+    }
+
+    let rx_sq = rx_abs * rx_abs;
+    let ry_sq = ry_abs * ry_abs;
+    let x1p_sq = x1p * x1p;
+    let y1p_sq = y1p * y1p;
+    let mut sq =
+        (rx_sq * ry_sq - rx_sq * y1p_sq - ry_sq * x1p_sq) / (rx_sq * y1p_sq + ry_sq * x1p_sq);
+    if sq < 0.0 {
+        sq = 0.0;
+    }
+    let coef = if large_arc == sweep { -1.0 } else { 1.0 } * sq.sqrt();
+    let cxp = (coef * rx_abs * y1p) / ry_abs;
+    let cyp = (coef * -(ry_abs * x1p)) / rx_abs;
+
+    let cx = cos_phi * cxp - sin_phi * cyp + (x0 + x) / 2.0;
+    let cy = sin_phi * cxp + cos_phi * cyp + (y0 + y) / 2.0;
+
+    let angle = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
+        let n = (ux * ux + uy * uy).sqrt() * (vx * vx + vy * vy).sqrt();
+        if n < 1e-12 {
+            return 0.0;
+        }
+        let mut a = ((ux * vx + uy * vy) / n).clamp(-1.0, 1.0).acos();
+        if ux * vy - uy * vx < 0.0 {
+            a = -a;
+        }
+        a
+    };
+
+    let start = angle(1.0, 0.0, (x1p - cxp) / rx_abs, (y1p - cyp) / ry_abs);
+    let mut delta = angle(
+        (x1p - cxp) / rx_abs,
+        (y1p - cyp) / ry_abs,
+        (-x1p - cxp) / rx_abs,
+        (-y1p - cyp) / ry_abs,
+    );
+    if !sweep && delta > 0.0 {
+        delta -= TAU;
+    }
+    if sweep && delta < 0.0 {
+        delta += TAU;
+    }
+
+    let n = segs
+        .max(((delta.abs() / TAU) * 32.0).ceil() as u32)
+        .max(1);
+    for s in 1..=n {
+        let t = start + (delta * s as f32) / n as f32;
+        let cos_t = t.cos();
+        let sin_t = t.sin();
+        out(
+            cos_phi * rx_abs * cos_t - sin_phi * ry_abs * sin_t + cx,
+            sin_phi * rx_abs * cos_t + cos_phi * ry_abs * sin_t + cy,
+        );
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -619,5 +872,34 @@ pub fn as_bool(v: Option<&Value>, default: bool) -> bool {
         },
         Some(other) => other.as_bool().unwrap_or(default),
         None => default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_splits_subpaths_and_samples_quad() {
+        let polys = parse_svg_path_subpaths2d("M0 0 Q10 10 20 0 M30 0 L40 10 Z", 12);
+        assert_eq!(polys.len(), 2);
+        assert!(polys[0].points.len() > 2, "quadratic should sample");
+        assert!(polys[1].closed);
+        assert_eq!(polys[1].points.len(), 2);
+        // First island only (compat mental model for sweep profiles).
+        assert_eq!(
+            parse_svg_path_subpaths2d("M0 0 L10 0 M20 0 L30 0", 8)[0].points.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn path_smooth_cubic_and_arc() {
+        let polys = parse_svg_path_subpaths2d(
+            "M0 0 C10 0 10 10 20 10 S30 0 40 0 A10 10 0 0 1 50 10",
+            12,
+        );
+        assert_eq!(polys.len(), 1);
+        assert!(polys[0].points.len() > 10);
     }
 }

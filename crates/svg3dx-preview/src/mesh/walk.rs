@@ -19,6 +19,7 @@ pub struct MeshContext<'a> {
     pub assets: &'a IndexMap<String, Vec<u8>>,
     pub materials: MaterialLibrary,
     pub groups: IndexMap<String, &'a GeometryInstruction>,
+    pub warnings: &'a mut Vec<String>,
 }
 
 pub fn mesh_evaluation(
@@ -36,30 +37,38 @@ pub fn mesh_evaluation(
         }
     }
 
-    let ctx = MeshContext {
-        quality,
-        assets,
-        materials: MaterialLibrary::from_descs(&result.materials),
-        groups,
-    };
+    let mut materials = MaterialLibrary::from_descs(&result.materials);
+    let mut warnings = std::mem::take(&mut materials.map_warnings);
     let mut scene = MeshScene::default();
 
-    if let Some(model) = resolve_active_model(result) {
-        if !model.uses.is_empty() {
-            for u in &model.uses {
+    {
+        let mut ctx = MeshContext {
+            quality,
+            assets,
+            materials,
+            groups,
+            warnings: &mut warnings,
+        };
+
+        let used_model = resolve_active_model(result)
+            .filter(|m| !m.uses.is_empty())
+            .map(|m| m.uses.as_slice());
+        if let Some(uses) = used_model {
+            for u in uses {
                 let Some(src) = ctx.groups.get(&u.group_id).copied() else {
                     continue;
                 };
                 let xf = Mat4::from_core(&u.transform);
-                collect_instruction(src, xf, &ctx, &mut scene);
+                collect_instruction(src, xf, &mut ctx, &mut scene);
             }
-            return scene;
+        } else {
+            for inst in &result.instructions {
+                collect_instruction(inst, Mat4::identity(), &mut ctx, &mut scene);
+            }
         }
     }
 
-    for inst in &result.instructions {
-        collect_instruction(inst, Mat4::identity(), &ctx, &mut scene);
-    }
+    scene.warnings = warnings;
     scene
 }
 
@@ -75,7 +84,7 @@ fn resolve_active_model(result: &EvaluationResult) -> Option<&ModelDesc> {
 fn collect_instruction(
     inst: &GeometryInstruction,
     parent: Mat4,
-    ctx: &MeshContext<'_>,
+    ctx: &mut MeshContext<'_>,
     scene: &mut MeshScene,
 ) {
     if inst.is_inactive() {
@@ -164,7 +173,7 @@ fn build_primitive(
     kind: PrimitiveKind,
     params: &IndexMap<String, Value>,
     appearance: Appearance,
-    ctx: &MeshContext<'_>,
+    ctx: &mut MeshContext<'_>,
 ) -> Option<TriangleMesh> {
     let color = appearance.color;
     if let Some(mesh) = mesh_solid(kind, params, color, ctx.quality) {
@@ -181,6 +190,8 @@ fn build_primitive(
                 .map(value_to_string)
                 .unwrap_or_default();
             if href.is_empty() {
+                ctx.warnings
+                    .push("gltf: empty href — using AABB placeholder".into());
                 return Some(
                     mesh_aabb_placeholder(params, color)
                         .with_material(appearance.metalness, appearance.roughness),
@@ -194,19 +205,21 @@ fn build_primitive(
                 PreviewQuality::Near => match gltf_load::load_gltf_mesh(ctx.assets, &href, color)
                 {
                     Ok(m) => Some(m.with_material(appearance.metalness, appearance.roughness)),
-                    Err(_) => Some(
-                        mesh_aabb_placeholder(params, color)
-                            .with_material(appearance.metalness, appearance.roughness),
-                    ),
+                    Err(e) => {
+                        ctx.warnings.push(format!(
+                            "gltf load failed ({href}): {e} — using AABB placeholder"
+                        ));
+                        Some(
+                            mesh_aabb_placeholder(params, color)
+                                .with_material(appearance.metalness, appearance.roughness),
+                        )
+                    }
                 },
             }
         }
-        // Unknown/extension kinds: soft AABB stand-in. Implemented constructs that
-        // returned None (e.g. coplanar sweep) must not invent a placeholder solid.
-        PrimitiveKind::Other => Some(
-            mesh_aabb_placeholder(params, color)
-                .with_material(appearance.metalness, appearance.roughness),
-        ),
+        // Core skips `point` / unknown tags before they reach here. Do not invent a box
+        // for leftover Other (matches viewer: positioning points are not drawn).
+        PrimitiveKind::Other => None,
         _ => None,
     }
 }

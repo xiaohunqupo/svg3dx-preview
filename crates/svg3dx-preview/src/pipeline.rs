@@ -7,7 +7,6 @@ use crate::error::Result;
 use crate::mesh::mesh_evaluation;
 use crate::options::PreviewOptions;
 use crate::render::{encode_png, rasterize_scene, Camera};
-use crate::style::MaterialLibrary;
 
 /// PNG bytes plus evaluation warnings from svg3dx-core.
 #[derive(Debug, Clone)]
@@ -30,7 +29,7 @@ pub fn preview_document_bytes(
         .collect();
     let (_session, update) =
         DocumentSession::open_with(&package.main_xml, params, opts.model.clone())?;
-    let scene = mesh_evaluation(&update.result, opts.quality, &package.assets);
+    let mut scene = mesh_evaluation(&update.result, opts.quality, &package.assets);
     let aspect = opts.width as f32 / opts.height.max(1) as f32;
     let aabb = scene.aabb();
     let camera = Camera::fit_isometric(aabb, aspect);
@@ -68,9 +67,7 @@ pub fn preview_document_bytes(
     );
     let png = encode_png(&fb)?;
     let mut warnings = update.result.warnings;
-    warnings.extend(
-        MaterialLibrary::from_descs(&update.result.materials).map_warnings,
-    );
+    warnings.append(&mut scene.warnings);
     Ok(PreviewOutput { png, warnings })
 }
 

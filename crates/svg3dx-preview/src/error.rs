@@ -12,6 +12,4 @@ pub enum Error {
     Png(String),
     #[error("gltf: {0}")]
     Gltf(String),
-    #[error("{0}")]
-    Message(String),
 }

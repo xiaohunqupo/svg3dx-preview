@@ -3,7 +3,7 @@
 //! Depends on `svg3dx-core` for parse/evaluate only. Meshing + CPU raster live here.
 //!
 //! Quality modes:
-//! - [`PreviewQuality::Fast`]: low tessellation; constructs/glTF → AABB placeholders
+//! - [`PreviewQuality::Fast`]: lower tessellation; glTF → AABB placeholders
 //! - [`PreviewQuality::Near`]: denser solids; loads glTF meshes from package assets
 //!
 //! Boolean ops are drawn as stacked operands (no real CSG).

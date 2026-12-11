@@ -3,10 +3,10 @@ use std::collections::HashMap;
 /// Preview tessellation / feature fidelity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PreviewQuality {
-    /// Low subdivision; constructs → AABB; glTF skipped or boxed.
+    /// Low subdivision; denser solids deferred to Near. Package-less / Fast glTF → AABB.
     #[default]
     Fast,
-    /// Viewer-like solid tessellation; load glTF meshes from package assets.
+    /// Denser solid tessellation; load glTF meshes from package assets.
     Near,
 }
 

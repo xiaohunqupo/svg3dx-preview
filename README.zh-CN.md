@@ -46,7 +46,7 @@ svg3dx **无头 PNG 预览**库：打开 `.svg3dx` / `.svg3dxz`，经 [svg3dx-co
 
 | 档位 | 用途 | 行为 |
 |------|------|------|
-| **fast** | 缩略图 | 低细分；构造体 / 无包内资源的 glTF → AABB 占位 |
+| **fast** | 缩略图 | 低细分；glTF → AABB 占位 |
 | **near** | 较高保真静帧 | 更密实体；从 `.svg3dxz` 加载 glTF（Y-up → Z-up） |
 
 布尔以半透明叠画表示（**无真实 CSG**）。完整实体/布尔留给 CAD 宿主（OCCT 等）。曲线（line / arc / path）画成屏幕空间细线（对齐 viewer 的 `THREE.Line`），不再做成管子。

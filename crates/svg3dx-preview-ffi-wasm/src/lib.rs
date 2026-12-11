@@ -23,13 +23,19 @@ pub fn preview_bytes(
     model: Option<String>,
     hint: Option<String>,
 ) -> Result<Vec<u8>, JsValue> {
-    let quality = PreviewQuality::parse(quality).unwrap_or(PreviewQuality::Fast);
+    let quality = if quality.trim().is_empty() {
+        PreviewQuality::Fast
+    } else {
+        PreviewQuality::parse(quality).ok_or_else(|| {
+            JsValue::from_str(&format!("unknown quality {quality:?} (use fast|near)"))
+        })?
+    };
     let params = parse_params_json(params_json)?;
     let opts = PreviewOptions {
         quality,
         width: width.max(1),
         height: height.max(1),
-        background: [232, 236, 241, 255],
+        background: PreviewOptions::default().background,
         params,
         model,
     };

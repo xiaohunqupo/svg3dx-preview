@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Do not mesh unknown/`Other` primitives as AABB boxes (aligns with viewer: positioning points are not drawn)
+- SVG path sections: support Q/S/T/A and split subpaths on `M`/`m`; extrude all closed rings (islands)
+- Fast quality docs no longer claim constructs become AABB placeholders
+- glTF load failures in Near mode emit a preview warning before falling back to AABB
+- `docs/REPOS.md` core version (0.2.9); drop unused `SVG3DX_CORE_ROOT` note
+
+### Changed
+
+- Material map warnings come from the mesh pass (no second `MaterialLibrary` build)
+- FFI rejects unknown `quality` strings instead of silently using Fast
+
 ## [0.2.9] - 2026-12-10
 
 ### Changed

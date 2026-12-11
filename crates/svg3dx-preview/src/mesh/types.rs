@@ -117,6 +117,8 @@ impl LineStrip {
 pub struct MeshScene {
     pub meshes: Vec<TriangleMesh>,
     pub lines: Vec<LineStrip>,
+    /// Meshing-time notes (ignored maps, glTF load failures, …).
+    pub warnings: Vec<String>,
 }
 
 impl MeshScene {

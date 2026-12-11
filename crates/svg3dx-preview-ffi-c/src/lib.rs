@@ -34,14 +34,17 @@ fn clear_error() {
     }
 }
 
-fn quality_from_cstr(q: *const c_char) -> PreviewQuality {
+fn quality_from_cstr(q: *const c_char) -> Result<PreviewQuality, String> {
     if q.is_null() {
-        return PreviewQuality::Fast;
+        return Ok(PreviewQuality::Fast);
     }
-    let Ok(s) = unsafe { CStr::from_ptr(q) }.to_str() else {
-        return PreviewQuality::Fast;
-    };
-    PreviewQuality::parse(s).unwrap_or(PreviewQuality::Fast)
+    let s = unsafe { CStr::from_ptr(q) }
+        .to_str()
+        .map_err(|e| format!("quality UTF-8: {e}"))?;
+    if s.is_empty() {
+        return Ok(PreviewQuality::Fast);
+    }
+    PreviewQuality::parse(s).ok_or_else(|| format!("unknown quality {s:?} (use fast|near)"))
 }
 
 fn parse_params_json(params_json: *const c_char) -> Result<HashMap<String, String>, String> {
@@ -107,6 +110,13 @@ pub extern "C" fn svg3dx_preview_file(
             }
         }
     };
+    let quality = match quality_from_cstr(quality) {
+        Ok(q) => q,
+        Err(e) => {
+            set_error(e);
+            return ptr::null_mut();
+        }
+    };
     let params = match parse_params_json(params_json) {
         Ok(p) => p,
         Err(e) => {
@@ -115,10 +125,10 @@ pub extern "C" fn svg3dx_preview_file(
         }
     };
     let opts = PreviewOptions {
-        quality: quality_from_cstr(quality),
+        quality,
         width: width.max(1),
         height: height.max(1),
-        background: [232, 236, 241, 255],
+        background: PreviewOptions::default().background,
         params,
         model,
     };
@@ -176,6 +186,13 @@ pub extern "C" fn svg3dx_preview_bytes(
             }
         }
     };
+    let quality = match quality_from_cstr(quality) {
+        Ok(q) => q,
+        Err(e) => {
+            set_error(e);
+            return ptr::null_mut();
+        }
+    };
     let params = match parse_params_json(params_json) {
         Ok(p) => p,
         Err(e) => {
@@ -184,10 +201,10 @@ pub extern "C" fn svg3dx_preview_bytes(
         }
     };
     let opts = PreviewOptions {
-        quality: quality_from_cstr(quality),
+        quality,
         width: width.max(1),
         height: height.max(1),
-        background: [232, 236, 241, 255],
+        background: PreviewOptions::default().background,
         params,
         model,
     };
