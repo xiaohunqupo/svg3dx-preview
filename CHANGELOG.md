@@ -9,16 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-11
+
+### Added
+
+- Sweep/loft path meshing with arc-aware polyline sampling and section-frame helpers
+- Sweep/pipe corner filleting from profile reach and minimum edge length (avoids self-intersection)
+
 ### Fixed
 
 - Do not mesh unknown/`Other` primitives as AABB boxes (aligns with viewer: positioning points are not drawn)
 - SVG path sections: support Q/S/T/A and split subpaths on `M`/`m`; extrude all closed rings (islands)
 - Fast quality docs no longer claim constructs become AABB placeholders
 - glTF load failures in Near mode emit a preview warning before falling back to AABB
-- `docs/REPOS.md` core version (0.2.9); drop unused `SVG3DX_CORE_ROOT` note
+- `docs/REPOS.md` core version; drop unused `SVG3DX_CORE_ROOT` note
 
 ### Changed
 
+- Depends on `svg3dx-core` 0.2.10
 - Material map warnings come from the mesh pass (no second `MaterialLibrary` build)
 - FFI rejects unknown `quality` strings instead of silently using Fast
 
@@ -111,6 +119,7 @@ Aligned with svg3dx draft 0.2 via `svg3dx-core` 0.2.0. Positioning points are no
 - Active-model `<s3dx:use>` transforms; glTF Y-up → Z-up + default scene walk
 - Curve tubes for `line` / `arc` / `path`; solid primitives; construct AABB placeholders
 
+[0.2.10]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.6...v0.2.7
