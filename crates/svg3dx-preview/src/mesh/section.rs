@@ -515,7 +515,8 @@ pub fn ring_centroid(ring: &[Vec3]) -> Vec3 {
     c.scale(1.0 / ring.len().max(1) as f32)
 }
 
-pub fn path_points_3d(path: &IndexMap<String, Value>) -> Vec<Vec3> {
+/// Resolve path `points` / `segments` to a 3D polyline (`arc` fully sampled).
+pub fn path_points_3d_quality(path: &IndexMap<String, Value>, quality: PreviewQuality) -> Vec<Vec3> {
     if let Some(Value::List(segs)) = path.get("segments") {
         let mut pts = Vec::new();
         for s in segs {
@@ -535,12 +536,18 @@ pub fn path_points_3d(path: &IndexMap<String, Value>) -> Vec<Vec3> {
                     push_dedup(&mut pts, to);
                 }
             } else if tag == "arc" {
-                // Fall back: from/to endpoints only
-                if let Some(from) = vec3_key(seg, "from") {
-                    push_dedup(&mut pts, from);
-                }
-                if let Some(to) = vec3_key(seg, "to") {
-                    push_dedup(&mut pts, to);
+                if let Some(arc_pts) = crate::mesh::curves::sample_arc(seg, quality) {
+                    for p in arc_pts {
+                        push_dedup(&mut pts, p);
+                    }
+                } else {
+                    // Degenerate arc — keep chord so callers still see endpoints.
+                    if let Some(from) = vec3_key(seg, "from") {
+                        push_dedup(&mut pts, from);
+                    }
+                    if let Some(to) = vec3_key(seg, "to") {
+                        push_dedup(&mut pts, to);
+                    }
                 }
             }
         }

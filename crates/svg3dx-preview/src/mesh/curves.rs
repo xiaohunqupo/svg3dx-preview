@@ -67,8 +67,62 @@ fn sample_line(params: &IndexMap<String, Value>) -> Option<Vec<Vec3>> {
     Some(vec![from, to])
 }
 
-fn sample_arc(params: &IndexMap<String, Value>, quality: PreviewQuality) -> Option<Vec<Vec3>> {
+/// Sample an `s3dx:arc` to a polyline (viewer `sampleArc` parity for ends/angles).
+pub fn sample_arc(params: &IndexMap<String, Value>, quality: PreviewQuality) -> Option<Vec<Vec3>> {
     let center = vec3_param(params, "center").unwrap_or(Vec3::ZERO);
+    let from = vec3_param(params, "from");
+    let to = vec3_param(params, "to");
+    let has_legacy_plane = params.contains_key("normal") || params.contains_key("xDir");
+
+    // ends form: plane from (center→from)×(center→to); ignore default +Z.
+    if let (Some(from), Some(to)) = (from, to) {
+        if !has_legacy_plane {
+            let v0 = from.sub(center);
+            let v1 = to.sub(center);
+            let r0 = v0.length();
+            let r1 = v1.length();
+            if r0 < 1e-8 || r1 < 1e-8 {
+                return None;
+            }
+            let radius = (r0 + r1) * 0.5;
+            let tol = radius.max(1.0) * 1e-4;
+            if (r0 - r1).abs() > tol {
+                return None;
+            }
+            let mut normal = v0.cross(v1);
+            if normal.length() < 1e-8 {
+                return None;
+            }
+            normal = normal.normalize();
+            let (x, y) = arc_frame(normal, Some(v0));
+            let start = angle_on_arc(from, center, x, y);
+            let end = angle_on_arc(to, center, x, y);
+            let mut sweep = end - start;
+            if sweep > PI {
+                sweep -= TAU;
+            }
+            if sweep < -PI {
+                sweep += TAU;
+            }
+            let major = matches!(
+                params.get("major").and_then(|v| match v {
+                    Value::Bool(b) => Some(*b),
+                    Value::String(s) => Some(matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "true" | "1" | "yes"
+                    )),
+                    Value::Number(n) => Some(*n != 0.0),
+                    _ => None,
+                }),
+                Some(true)
+            );
+            if major && sweep.abs() > 1e-6 {
+                sweep -= sweep.signum() * TAU;
+            }
+            return sample_circle_arc(center, x, y, radius, start, sweep, quality);
+        }
+    }
+
     let mut normal = vec3_param(params, "normal").unwrap_or(Vec3::Z);
     if normal.length() < 1e-8 {
         normal = Vec3::Z;
@@ -82,7 +136,7 @@ fn sample_arc(params: &IndexMap<String, Value>, quality: PreviewQuality) -> Opti
     let mut start = (num(params, "startAngle", 0.0) as f32).to_radians();
     let mut sweep = (num(params, "angle", f64::NAN) as f32).to_radians();
 
-    if let (Some(from), Some(to)) = (vec3_param(params, "from"), vec3_param(params, "to")) {
+    if let (Some(from), Some(to)) = (from, to) {
         let r0 = from.sub(center).length();
         let r1 = to.sub(center).length();
         if !radius.is_finite() || radius <= 0.0 {
@@ -108,7 +162,24 @@ fn sample_arc(params: &IndexMap<String, Value>, quality: PreviewQuality) -> Opti
     if !sweep.is_finite() || sweep.abs() < 1e-6 {
         return None;
     }
+    sample_circle_arc(center, x, y, radius, start, sweep, quality)
+}
 
+fn sample_circle_arc(
+    center: Vec3,
+    x: Vec3,
+    y: Vec3,
+    radius: f32,
+    start: f32,
+    sweep: f32,
+    quality: PreviewQuality,
+) -> Option<Vec<Vec3>> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    if !sweep.is_finite() || sweep.abs() < 1e-6 {
+        return None;
+    }
     let segs_base = match quality {
         PreviewQuality::Fast => 48,
         PreviewQuality::Near => 96,

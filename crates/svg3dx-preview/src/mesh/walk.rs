@@ -201,12 +201,9 @@ fn build_primitive(
                 },
             }
         }
-        PrimitiveKind::Extrude
-        | PrimitiveKind::Revolve
-        | PrimitiveKind::Loft
-        | PrimitiveKind::Sweep
-        | PrimitiveKind::Pipe
-        | PrimitiveKind::Other => Some(
+        // Unknown/extension kinds: soft AABB stand-in. Implemented constructs that
+        // returned None (e.g. coplanar sweep) must not invent a placeholder solid.
+        PrimitiveKind::Other => Some(
             mesh_aabb_placeholder(params, color)
                 .with_material(appearance.metalness, appearance.roughness),
         ),

@@ -4,10 +4,10 @@ use indexmap::IndexMap;
 use std::f32::consts::{PI, TAU};
 use svg3dx_core::{PrimitiveKind, Value};
 
-use crate::math::Vec3;
+use crate::math::{Mat4, Vec3};
 use crate::mesh::section::{
-    as_bool, path_points_3d, revolve_default_xf, ring_centroid, section_frame, section_map,
-    section_polylines_2d, section_ring_3d_posed, section_rings_3d, ParentPose,
+    as_bool, path_points_3d_quality, revolve_default_xf, ring_centroid, section_frame,
+    section_map, section_polylines_2d, section_ring_3d_posed, section_rings_3d, ParentPose,
 };
 use crate::mesh::types::TriangleMesh;
 use crate::options::PreviewQuality;
@@ -262,6 +262,189 @@ fn loft_blend(t: f32, blend: &str) -> f32 {
     }
 }
 
+fn section_origin_from_map(sec: &IndexMap<String, Value>) -> Vec3 {
+    mat4_from_section_transform(sec)
+        .map(|m| Vec3::new(m.m[9], m.m[10], m.m[11]))
+        .unwrap_or(Vec3::ZERO)
+}
+
+fn mat4_from_section_transform(sec: &IndexMap<String, Value>) -> Option<Mat4> {
+    let Value::Map(xf) = sec.get("transform")? else {
+        return None;
+    };
+    let m = xf.get("m")?.as_vector()?;
+    if m.len() < 12 {
+        return None;
+    }
+    let mut out = [0.0f32; 12];
+    for i in 0..12 {
+        out[i] = m[i] as f32;
+    }
+    Some(Mat4 { m: out })
+}
+
+fn polyline_arc_table(pts: &[Vec3]) -> Vec<f32> {
+    let mut cum = vec![0.0];
+    for i in 1..pts.len() {
+        cum.push(cum[i - 1] + pts[i - 1].sub(pts[i]).length());
+    }
+    cum
+}
+
+fn project_onto_polyline(pts: &[Vec3], cum: &[f32], p: Vec3) -> f32 {
+    let mut best_dist = f32::INFINITY;
+    let mut best_s = 0.0;
+    for i in 0..pts.len().saturating_sub(1) {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let ab = b.sub(a);
+        let len_sq = ab.dot(ab);
+        let t = if len_sq > 1e-20 {
+            (p.sub(a).dot(ab) / len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let q = a.add(ab.scale(t));
+        let d = q.sub(p).dot(q.sub(p));
+        if d < best_dist {
+            best_dist = d;
+            best_s = cum[i] + len_sq.sqrt() * t;
+        }
+    }
+    best_s
+}
+
+fn sample_polyline_at_arc(pts: &[Vec3], cum: &[f32], s: f32) -> Vec3 {
+    let total = *cum.last().unwrap_or(&0.0);
+    if total < 1e-12 {
+        return pts[0];
+    }
+    let target = s.clamp(0.0, total);
+    for i in 0..pts.len().saturating_sub(1) {
+        let a = cum[i];
+        let b = cum[i + 1];
+        if target <= b || i + 2 == pts.len() {
+            let span = b - a;
+            let t = if span > 1e-12 { (target - a) / span } else { 0.0 };
+            return pts[i].lerp(pts[i + 1], t);
+        }
+    }
+    *pts.last().unwrap()
+}
+
+fn guide_center_at(pts: &[Vec3], cum: &[f32], o0: Vec3, o1: Vec3, t: f32) -> Option<Vec3> {
+    let s0 = project_onto_polyline(pts, cum, o0);
+    let s1 = project_onto_polyline(pts, cum, o1);
+    if !(s1 > s0 + 1e-9) {
+        return None;
+    }
+    let s = s0 + (s1 - s0) * t;
+    let q = sample_polyline_at_arc(pts, cum, s);
+    let q0 = sample_polyline_at_arc(pts, cum, s0);
+    let q1 = sample_polyline_at_arc(pts, cum, s1);
+    Some(q.add(o0.sub(q0).scale(1.0 - t)).add(o1.sub(q1).scale(t)))
+}
+
+fn polyline_tangent_at(pts: &[Vec3], cum: &[f32], s: f32) -> Vec3 {
+    let total = *cum.last().unwrap_or(&0.0);
+    if pts.len() < 2 || total < 1e-12 {
+        return Vec3::X;
+    }
+    let target = s.clamp(0.0, total);
+    for i in 0..pts.len().saturating_sub(1) {
+        let a = cum[i];
+        let b = cum[i + 1];
+        if target <= b + 1e-9 || i + 2 == pts.len() {
+            if i > 0 && (target - a).abs() < 1e-7 {
+                let mut tin = pts[i].sub(pts[i - 1]);
+                let mut tout = pts[i + 1].sub(pts[i]);
+                if tin.length() > 1e-8 {
+                    tin = tin.normalize();
+                }
+                if tout.length() > 1e-8 {
+                    tout = tout.normalize();
+                }
+                let sum = tin.add(tout);
+                return if sum.length() > 1e-8 {
+                    sum.normalize()
+                } else {
+                    tout
+                };
+            }
+            let seg = pts[i + 1].sub(pts[i]);
+            return if seg.length() > 1e-8 {
+                seg.normalize()
+            } else {
+                Vec3::X
+            };
+        }
+    }
+    pts[pts.len() - 1].sub(pts[pts.len() - 2]).normalize()
+}
+
+fn rotate_align_vec(v: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+    let f = from.normalize();
+    let t = to.normalize();
+    let dot = f.dot(t).clamp(-1.0, 1.0);
+    if dot > 1.0 - 1e-8 {
+        return v;
+    }
+    if dot < -1.0 + 1e-8 {
+        let mut axis = Vec3::Y.cross(f);
+        if axis.length() < 1e-8 {
+            axis = Vec3::X.cross(f);
+        }
+        return rotate_around_axis(v, axis.normalize(), PI);
+    }
+    let axis = f.cross(t).normalize();
+    rotate_around_axis(v, axis, dot.acos())
+}
+
+fn loft_fallback_normal(t: Vec3) -> Vec3 {
+    let mut n = Vec3::Z.cross(t);
+    if n.length() < 1e-8 {
+        n = Vec3::Y.cross(t);
+    }
+    if n.length() > 1e-8 {
+        n.normalize()
+    } else {
+        Vec3::Y
+    }
+}
+
+fn transport_guide_axes(
+    pts: &[Vec3],
+    cum: &[f32],
+    s: f32,
+    prev_t: Option<Vec3>,
+    prev_n: Option<Vec3>,
+    prev_b: Option<Vec3>,
+    seed_n: Option<Vec3>,
+) -> (Vec3, Vec3, Vec3) {
+    let t = polyline_tangent_at(pts, cum, s);
+    let mut n = if let (Some(pn), Some(pt)) = (prev_n, prev_t) {
+        rotate_align_vec(pn, pt, t)
+    } else if let Some(seed) = seed_n.and_then(|r| project_perp(r, t)) {
+        seed
+    } else {
+        loft_fallback_normal(t)
+    };
+    let mut b = t.cross(n);
+    if b.length() < 1e-8 {
+        n = loft_fallback_normal(t);
+        b = t.cross(n);
+    }
+    let mut b = b.normalize();
+    n = b.cross(t).normalize();
+    if let Some(pb) = prev_b {
+        if b.dot(pb) < 0.0 {
+            b = b.scale(-1.0);
+            n = n.scale(-1.0);
+        }
+    }
+    (t, n, b)
+}
+
 fn mesh_loft(
     params: &IndexMap<String, Value>,
     color: [f32; 4],
@@ -279,14 +462,55 @@ fn mesh_loft(
         _ => "linear".into(),
     };
 
+    let guide_pts = match params.get("path") {
+        Some(Value::Map(m)) => {
+            let pts = path_points_3d_quality(m, quality);
+            if pts.len() < 2 {
+                Vec::new()
+            } else {
+                // Fillet polyline guides only; leave line+arc segment paths alone.
+                let is_polyline = m.get("points").is_some()
+                    && !matches!(m.get("segments"), Some(Value::List(s)) if !s.is_empty());
+                if is_polyline {
+                    let deg = match quality {
+                        PreviewQuality::Fast => 12.0,
+                        PreviewQuality::Near => 6.0,
+                    };
+                    let mut min_edge = f32::MAX;
+                    for i in 0..pts.len().saturating_sub(1) {
+                        min_edge = min_edge.min(pts[i].sub(pts[i + 1]).length());
+                    }
+                    let fillet = if min_edge.is_finite() {
+                        Some(min_edge * 0.4)
+                    } else {
+                        None
+                    };
+                    apply_path_corners_round(&pts, fillet, deg)
+                } else {
+                    pts
+                }
+            }
+        }
+        _ => Vec::new(),
+    };
+    let guide_cum = if guide_pts.len() >= 2 {
+        Some(polyline_arc_table(&guide_pts))
+    } else {
+        None
+    };
+    let use_guide = guide_cum
+        .as_ref()
+        .map(|c| *c.last().unwrap_or(&0.0) > 1e-9)
+        .unwrap_or(false);
+
     let circle_boost = match quality {
         PreviewQuality::Fast => PreviewQuality::Fast,
         PreviewQuality::Near => PreviewQuality::Near,
     };
-    let loft_div = match quality {
-        PreviewQuality::Fast => 12,
-        // Viewer: max(16, ceil(64 / (S-1)))
-        PreviewQuality::Near => 24,
+    // Path loft: denser along guide (viewer: max(48, ceil(len/6))).
+    let loft_div_base = match quality {
+        PreviewQuality::Fast => 24,
+        PreviewQuality::Near => 48,
     };
     let per_edge_budget = match quality {
         PreviewQuality::Fast => 48u32,
@@ -294,16 +518,21 @@ fn mesh_loft(
     };
 
     let mut rings_raw: Vec<Vec<Vec3>> = Vec::new();
+    let mut section_origins: Vec<Vec3> = Vec::new();
     for s in sections {
         let Value::Map(sec) = s else { return None };
         let ring = section_ring_3d_posed(sec, circle_boost, ParentPose::default())?;
+        section_origins.push(section_origin_from_map(sec));
         rings_raw.push(ring);
     }
 
-    let basis = section_basis(&rings_raw[0]);
+    // Per-ring plane for CCW / rotation — shared first-UV collapses tilted ends.
     let oriented: Vec<Vec<Vec3>> = rings_raw
         .iter()
-        .map(|r| ensure_ccw(r, basis.u, basis.v))
+        .map(|r| {
+            let own = section_basis(r);
+            ensure_ccw(r, own.u, own.v)
+        })
         .collect();
 
     let mut driver_idx = 0usize;
@@ -313,6 +542,7 @@ fn mesh_loft(
         }
     }
     let driver = &oriented[driver_idx];
+    let driver_basis = section_basis(driver);
     let n_edges = driver.len().max(1);
     let per_edge = (per_edge_budget / n_edges as u32).max(8);
     let driver_dense = densify_ring(driver, per_edge);
@@ -321,7 +551,7 @@ fn mesh_loft(
 
     let mut angles: Vec<f32> = driver_dense
         .iter()
-        .map(|p| polar_angle(*p, driver_center, basis.u, basis.v))
+        .map(|p| polar_angle(*p, driver_center, driver_basis.u, driver_basis.v))
         .collect();
     for i in 1..angles.len() {
         while angles[i] - angles[i - 1] > PI {
@@ -332,40 +562,230 @@ fn mesh_loft(
         }
     }
 
-    let rings: Vec<Vec<Vec3>> = oriented
+    let mut rings: Vec<Vec<Vec3>> = oriented
         .iter()
         .enumerate()
         .map(|(idx, r)| {
             if idx == driver_idx {
                 driver_dense.clone()
+            } else if r.len() == driver.len() {
+                densify_ring_matched_to_driver(driver, r, per_edge)
             } else {
                 let c = ring_centroid(r);
+                let tb = section_basis(r);
                 angles
                     .iter()
-                    .map(|&theta| hit_ring_at_angle(r, c, basis.u, basis.v, theta))
+                    .map(|&theta| hit_ring_at_angle(r, c, tb.u, tb.v, theta))
                     .collect()
             }
         })
         .collect();
 
     let s_count = rings.len();
-    let centers: Vec<Vec3> = rings.iter().map(|r| ring_centroid(r)).collect();
-    let locals: Vec<Vec<Vec3>> = rings
+    let centers: Vec<Vec3> = if use_guide {
+        section_origins
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                if o.length() > 1e-10 {
+                    *o
+                } else {
+                    ring_centroid(&rings[i])
+                }
+            })
+            .collect()
+    } else {
+        rings.iter().map(|r| ring_centroid(r)).collect()
+    };
+    // No path: section UV + pose slerp.
+    // With path: UV in Follow Path frames + Kabsch end align (no residual
+    // frame roll — that spun generators into a visible twist).
+    let bases: Vec<Basis> = rings.iter().map(|r| section_basis(r)).collect();
+    let mut section_frames: Vec<(Vec3, Vec3)> = Vec::new();
+    if use_guide {
+        let cum = guide_cum.as_ref().unwrap();
+        let mut prev_t = None;
+        let mut prev_n = None;
+        let mut prev_b = None;
+        for i in 0..s_count {
+            let si = project_onto_polyline(&guide_pts, cum, centers[i]);
+            let (t, n, b) = transport_guide_axes(
+                &guide_pts,
+                cum,
+                si,
+                prev_t,
+                prev_n,
+                prev_b,
+                if i == 0 { Some(bases[0].u) } else { None },
+            );
+            section_frames.push((n, b));
+            prev_t = Some(t);
+            prev_n = Some(n);
+            prev_b = Some(b);
+        }
+    }
+    let mut uvs: Vec<Vec<(f32, f32)>> = rings
         .iter()
-        .zip(centers.iter())
-        .map(|(r, c)| r.iter().map(|p| p.sub(*c)).collect())
+        .enumerate()
+        .map(|(ri, r)| {
+            let c = centers[ri];
+            if let Some((n, b)) = section_frames.get(ri) {
+                r.iter()
+                    .map(|p| {
+                        let d = p.sub(c);
+                        (d.dot(*n), d.dot(*b))
+                    })
+                    .collect()
+            } else {
+                let b = &bases[ri];
+                r.iter()
+                    .map(|p| {
+                        let d = p.sub(c);
+                        (d.dot(b.u), d.dot(b.v))
+                    })
+                    .collect()
+            }
+        })
         .collect();
+    // Cyclic-shift (+ optional reverse) end onto start — no UV rotation shear.
+    if use_guide {
+        for s in 0..s_count.saturating_sub(1) {
+            let mut best_off = 0usize;
+            let mut best_rev = false;
+            let mut best_score = f32::NEG_INFINITY;
+            for rev in [false, true] {
+                for off in 0..count {
+                    let mut score = 0.0f32;
+                    for i in 0..count {
+                        let j = if rev {
+                            (count - 1 - ((i + off) % count) + count) % count
+                        } else {
+                            (i + off) % count
+                        };
+                        let (u0, v0) = uvs[s][i];
+                        let (u1, v1) = uvs[s + 1][j];
+                        score += u0 * u1 + v0 * v1;
+                    }
+                    if score > best_score {
+                        best_score = score;
+                        best_off = off;
+                        best_rev = rev;
+                    }
+                }
+            }
+            if best_off == 0 && !best_rev {
+                continue;
+            }
+            let reorder_uv = |src: &[(f32, f32)]| -> Vec<(f32, f32)> {
+                let mut out = vec![(0.0, 0.0); count];
+                for i in 0..count {
+                    let j = if best_rev {
+                        (count - 1 - ((i + best_off) % count) + count) % count
+                    } else {
+                        (i + best_off) % count
+                    };
+                    out[i] = src[j];
+                }
+                out
+            };
+            let reorder_ring = |src: &[Vec3]| -> Vec<Vec3> {
+                let mut out = vec![Vec3::ZERO; count];
+                for i in 0..count {
+                    let j = if best_rev {
+                        (count - 1 - ((i + best_off) % count) + count) % count
+                    } else {
+                        (i + best_off) % count
+                    };
+                    out[i] = src[j];
+                }
+                out
+            };
+            uvs[s + 1] = reorder_uv(&uvs[s + 1]);
+            rings[s + 1] = reorder_ring(&rings[s + 1]);
+        }
+    }
+    let quats: Vec<Quat> = bases
+        .iter()
+        .map(|b| Quat::from_basis(b.u, b.v, b.normal))
+        .collect();
+
+    let guide_len = guide_cum
+        .as_ref()
+        .and_then(|c| c.last().copied())
+        .unwrap_or(0.0);
+    let loft_div = if use_guide {
+        loft_div_base.max((guide_len / 6.0).ceil() as u32 as usize)
+    } else {
+        loft_div_base
+    };
 
     let mut skin: Vec<Vec<Vec3>> = Vec::new();
     for s in 0..s_count - 1 {
+        let q0 = quats[s];
+        let mut q1 = quats[s + 1];
+        if q0.dot(q1) < 0.0 {
+            q1 = q1.negate();
+        }
+        let (s0, s1) = if use_guide {
+            let cum = guide_cum.as_ref().unwrap();
+            (
+                project_onto_polyline(&guide_pts, cum, centers[s]),
+                project_onto_polyline(&guide_pts, cum, centers[s + 1]),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let mut prev_t = if use_guide {
+            Some(polyline_tangent_at(
+                &guide_pts,
+                guide_cum.as_ref().unwrap(),
+                s0,
+            ))
+        } else {
+            None
+        };
+        let mut prev_n = section_frames.get(s).map(|(n, _)| *n);
+        let mut prev_b = section_frames.get(s).map(|(_, b)| *b);
         for ti in 0..loft_div {
             let t = ti as f32 / loft_div as f32;
             let shape_w = loft_blend(t, &blend);
-            let c = centers[s].lerp(centers[s + 1], t);
+            let c = if use_guide {
+                guide_center_at(
+                    &guide_pts,
+                    guide_cum.as_ref().unwrap(),
+                    centers[s],
+                    centers[s + 1],
+                    t,
+                )
+                .unwrap_or_else(|| centers[s].lerp(centers[s + 1], t))
+            } else {
+                centers[s].lerp(centers[s + 1], t)
+            };
+            let (x_axis, y_axis) = if use_guide && s1 > s0 + 1e-9 {
+                let s_arc = s0 + (s1 - s0) * t;
+                let (tau, n, b) = transport_guide_axes(
+                    &guide_pts,
+                    guide_cum.as_ref().unwrap(),
+                    s_arc,
+                    prev_t,
+                    prev_n,
+                    prev_b,
+                    None,
+                );
+                prev_t = Some(tau);
+                prev_n = Some(n);
+                prev_b = Some(b);
+                (n, b)
+            } else {
+                q0.slerp(q1, t).xy_axes()
+            };
             let mut row = Vec::with_capacity(count);
             for i in 0..count {
-                let local = locals[s][i].lerp(locals[s + 1][i], shape_w);
-                row.push(c.add(local));
+                let (u0, v0) = uvs[s][i];
+                let (u1, v1) = uvs[s + 1][i];
+                let u = u0 + (u1 - u0) * shape_w;
+                let v = v0 + (v1 - v0) * shape_w;
+                row.push(c.add(x_axis.scale(u)).add(y_axis.scale(v)));
             }
             skin.push(row);
         }
@@ -450,9 +870,11 @@ fn mesh_loft(
     Some(mesh)
 }
 
+#[derive(Clone, Copy)]
 struct Basis {
     u: Vec3,
     v: Vec3,
+    normal: Vec3,
 }
 
 fn section_basis(ring: &[Vec3]) -> Basis {
@@ -474,7 +896,137 @@ fn section_basis(ring: &[Vec3]) -> Basis {
     }
     u = u.sub(normal.scale(u.dot(normal))).normalize();
     let v = normal.cross(u).normalize();
-    Basis { u, v }
+    Basis { u, v, normal }
+}
+
+#[derive(Clone, Copy)]
+struct Quat {
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+}
+
+impl Quat {
+    fn from_basis(x: Vec3, y: Vec3, z: Vec3) -> Self {
+        // Rotation matrix columns = basis; convert to quaternion.
+        let m00 = x.x;
+        let m10 = x.y;
+        let m20 = x.z;
+        let m01 = y.x;
+        let m11 = y.y;
+        let m21 = y.z;
+        let m02 = z.x;
+        let m12 = z.y;
+        let m22 = z.z;
+        let trace = m00 + m11 + m22;
+        if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            Self {
+                w: 0.25 * s,
+                x: (m21 - m12) / s,
+                y: (m02 - m20) / s,
+                z: (m10 - m01) / s,
+            }
+        } else if m00 > m11 && m00 > m22 {
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+            Self {
+                w: (m21 - m12) / s,
+                x: 0.25 * s,
+                y: (m01 + m10) / s,
+                z: (m02 + m20) / s,
+            }
+        } else if m11 > m22 {
+            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+            Self {
+                w: (m02 - m20) / s,
+                x: (m01 + m10) / s,
+                y: 0.25 * s,
+                z: (m12 + m21) / s,
+            }
+        } else {
+            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+            Self {
+                w: (m10 - m01) / s,
+                x: (m02 + m20) / s,
+                y: (m12 + m21) / s,
+                z: 0.25 * s,
+            }
+        }
+    }
+
+    fn dot(self, o: Self) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w
+    }
+
+    fn negate(self) -> Self {
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+            w: -self.w,
+        }
+    }
+
+    fn slerp(self, mut o: Self, t: f32) -> Self {
+        let mut cos_half = self.dot(o);
+        if cos_half < 0.0 {
+            o = o.negate();
+            cos_half = -cos_half;
+        }
+        if cos_half >= 0.9995 {
+            return Self {
+                x: self.x + (o.x - self.x) * t,
+                y: self.y + (o.y - self.y) * t,
+                z: self.z + (o.z - self.z) * t,
+                w: self.w + (o.w - self.w) * t,
+            }
+            .normalized();
+        }
+        let half = cos_half.clamp(-1.0, 1.0).acos();
+        let sin_half = half.sin();
+        let a = ((1.0 - t) * half).sin() / sin_half;
+        let b = (t * half).sin() / sin_half;
+        Self {
+            x: self.x * a + o.x * b,
+            y: self.y * a + o.y * b,
+            z: self.z * a + o.z * b,
+            w: self.w * a + o.w * b,
+        }
+    }
+
+    fn normalized(self) -> Self {
+        let len = (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt();
+        if len < 1e-12 {
+            return Self {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            };
+        }
+        Self {
+            x: self.x / len,
+            y: self.y / len,
+            z: self.z / len,
+            w: self.w / len,
+        }
+    }
+
+    fn xy_axes(self) -> (Vec3, Vec3) {
+        let q = self.normalized();
+        let x = Vec3::new(
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+            2.0 * (q.x * q.y + q.w * q.z),
+            2.0 * (q.x * q.z - q.w * q.y),
+        );
+        let y = Vec3::new(
+            2.0 * (q.x * q.y - q.w * q.z),
+            1.0 - 2.0 * (q.x * q.x + q.z * q.z),
+            2.0 * (q.y * q.z + q.w * q.x),
+        );
+        (x, y)
+    }
 }
 
 fn ensure_ccw(ring: &[Vec3], u: Vec3, v: Vec3) -> Vec<Vec3> {
@@ -502,6 +1054,56 @@ fn densify_ring(ring: &[Vec3], per_edge: u32) -> Vec<Vec3> {
         for k in 0..div {
             let t = k as f32 / div as f32;
             out.push(a.lerp(b, t));
+        }
+    }
+    out
+}
+
+/// Align `target` to `driver` by each ring's own polar angles, then densify
+/// edge-by-edge (viewer `densifyRingMatchedToDriver`).
+fn densify_ring_matched_to_driver(driver: &[Vec3], target: &[Vec3], per_edge: u32) -> Vec<Vec3> {
+    let n = driver.len();
+    if target.len() != n || n == 0 {
+        return densify_ring(target, per_edge);
+    }
+    let bd = section_basis(driver);
+    let bt = section_basis(target);
+    let cd = ring_centroid(driver);
+    let ct = ring_centroid(target);
+    let ang_d: Vec<f32> = driver
+        .iter()
+        .map(|p| polar_angle(*p, cd, bd.u, bd.v))
+        .collect();
+    let ang_t: Vec<f32> = target
+        .iter()
+        .map(|p| polar_angle(*p, ct, bt.u, bt.v))
+        .collect();
+    let mut best_rot = 0usize;
+    let mut best_score = f32::INFINITY;
+    for rot in 0..n {
+        let mut score = 0.0f32;
+        for i in 0..n {
+            let mut d = ang_d[i] - ang_t[(i + rot) % n];
+            while d > PI {
+                d -= TAU;
+            }
+            while d < -PI {
+                d += TAU;
+            }
+            score += d * d;
+        }
+        if score < best_score {
+            best_score = score;
+            best_rot = rot;
+        }
+    }
+    let div = per_edge.max(1);
+    let mut out = Vec::new();
+    for i in 0..n {
+        let b0 = target[(i + best_rot) % n];
+        let b1 = target[(i + best_rot + 1) % n];
+        for k in 0..div {
+            out.push(b0.lerp(b1, k as f32 / div as f32));
         }
     }
     out
@@ -567,15 +1169,11 @@ fn mesh_sweep(
         Value::Map(m) => m,
         _ => return None,
     };
-    let path_pts = path_points_3d(path);
+    let path_pts = path_points_3d_quality(path, quality);
     if path_pts.len() < 2 {
         return None;
     }
     let solid = as_bool(params.get("solid"), true);
-    let orient = match params.get("orient") {
-        Some(Value::String(s)) => s.to_ascii_lowercase(),
-        _ => "frenet".to_string(),
-    };
     let ref_dir = params.get("refDir").and_then(|v| match v {
         Value::Vector(a) if a.len() >= 3 => {
             Some(Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32))
@@ -629,7 +1227,28 @@ fn mesh_sweep(
         PreviewQuality::Near => 4.0,
     };
     let path_dense = apply_path_corners_round(&path_pts, corner_radius, deg_per_seg);
-    let frames = build_sweep_frames(&path_dense, &orient, ref_dir);
+    let t0 = {
+        let d = path_dense[1].sub(path_dense[0]);
+        if d.length() < 1e-8 {
+            Vec3::X
+        } else {
+            d.normalize()
+        }
+    };
+    let attitude = resolve_section_attitude(section, t0);
+    if attitude.align < SWEEP_COPLANAR_DOT {
+        // Coplanar section/path — do not build (normative).
+        return None;
+    }
+    let initial_n = if ref_dir.is_some() {
+        None
+    } else {
+        attitude.initial_n
+    };
+    if ref_dir.is_none() && initial_n.is_none() {
+        return None;
+    }
+    let frames = build_sweep_frames(&path_dense, ref_dir, initial_n);
     if frames.len() != path_dense.len() {
         return None;
     }
@@ -744,7 +1363,7 @@ fn mesh_pipe(
         Value::Map(m) => m,
         _ => return None,
     };
-    let path_pts = path_points_3d(path);
+    let path_pts = path_points_3d_quality(path, quality);
     if path_pts.len() < 2 {
         return None;
     }
@@ -764,7 +1383,7 @@ fn mesh_pipe(
         PreviewQuality::Near => 4.0,
     };
     let path_dense = apply_path_corners_round(&path_pts, None, deg_per_seg);
-    let frames = build_sweep_frames(&path_dense, "frenet", None);
+    let frames = build_sweep_frames(&path_dense, None, None);
 
     let circle = |r: f32| -> Vec<(f32, f32)> {
         (0..ring_n)
@@ -973,6 +1592,7 @@ fn project_perp(v: Vec3, t: Vec3) -> Option<Vec3> {
     }
 }
 
+/// Degenerate-frame fallback only (n∥t mid-path). First frame uses section/refDir.
 fn initial_normal(t: Vec3) -> Vec3 {
     let n = if t.z.abs() < 0.9 {
         Vec3::Z.cross(t)
@@ -986,11 +1606,46 @@ fn initial_normal(t: Vec3) -> Vec3 {
     }
 }
 
+const SWEEP_COPLANAR_DOT: f32 = 1e-3;
+/// cos(30°) — below this, section is clearly not perpendicular (viewer warns; preview keeps threshold for parity).
+#[allow(dead_code)]
+const SWEEP_TILT_WARN_DOT: f32 = 0.866_025_4;
+
+struct SectionAttitude {
+    align: f32,
+    initial_n: Option<Vec3>,
+}
+
+fn resolve_section_attitude(section: &IndexMap<String, Value>, t: Vec3) -> SectionAttitude {
+    let xf = mat4_from_section_transform(section).unwrap_or_else(Mat4::identity);
+    let x_axis = Vec3::new(xf.m[0], xf.m[1], xf.m[2]);
+    let y_axis = Vec3::new(xf.m[3], xf.m[4], xf.m[5]);
+    let mut z_axis = Vec3::new(xf.m[6], xf.m[7], xf.m[8]);
+    if z_axis.length() < 1e-8 {
+        return SectionAttitude {
+            align: 0.0,
+            initial_n: None,
+        };
+    }
+    z_axis = z_axis.normalize();
+    let align = z_axis.dot(t).abs();
+    if align < SWEEP_COPLANAR_DOT {
+        return SectionAttitude {
+            align,
+            initial_n: None,
+        };
+    }
+    let initial_n = project_perp(x_axis, t).or_else(|| project_perp(y_axis, t));
+    SectionAttitude { align, initial_n }
+}
+
 /// Viewer-like section frames: `(t, n, b)` with `p = origin + n*u + b*v`.
+/// Default parallel transport; optional `ref_dir` → FixedReference (+X).
+/// `initial_n` seeds the first frame when `ref_dir` is absent (section pose).
 fn build_sweep_frames(
     pts: &[Vec3],
-    orient: &str,
     ref_dir: Option<Vec3>,
+    initial_n: Option<Vec3>,
 ) -> Vec<(Vec3, Vec3, Vec3)> {
     let n = pts.len();
     if n < 2 {
@@ -1035,54 +1690,19 @@ fn build_sweep_frames(
     let mut prev_b: Option<Vec3> = None;
     for i in 0..n {
         let t = tangents[i];
-        let mut n_axis = match orient {
-            "fixed" => {
-                if let Some(r) = ref_dir.and_then(|r| project_perp(r, t)) {
-                    r
-                } else if let Some(pn) = prev_n {
-                    let n = pn.sub(t.scale(pn.dot(t)));
-                    if n.length() < 1e-8 {
-                        initial_normal(t)
-                    } else {
-                        n.normalize()
-                    }
-                } else {
-                    initial_normal(t)
-                }
+        let mut n_axis = if let Some(r) = ref_dir.and_then(|r| project_perp(r, t)) {
+            r
+        } else if let Some(pn) = prev_n {
+            let n = pn.sub(t.scale(pn.dot(t)));
+            if n.length() < 1e-8 {
+                initial_normal(t)
+            } else {
+                n.normalize()
             }
-            "parallel" => {
-                // b ≈ refDir; n = up × t so t×n ≈ up after ortho.
-                if let Some(up) = ref_dir.and_then(|r| project_perp(r, t)) {
-                    let n = up.cross(t);
-                    if n.length() < 1e-8 {
-                        initial_normal(t)
-                    } else {
-                        n.normalize()
-                    }
-                } else if let Some(pn) = prev_n {
-                    let n = pn.sub(t.scale(pn.dot(t)));
-                    if n.length() < 1e-8 {
-                        initial_normal(t)
-                    } else {
-                        n.normalize()
-                    }
-                } else {
-                    initial_normal(t)
-                }
-            }
-            _ => {
-                // frenet: parallel-transport previous n
-                if let Some(pn) = prev_n {
-                    let n = pn.sub(t.scale(pn.dot(t)));
-                    if n.length() < 1e-8 {
-                        initial_normal(t)
-                    } else {
-                        n.normalize()
-                    }
-                } else {
-                    initial_normal(t)
-                }
-            }
+        } else if let Some(seed) = initial_n.and_then(|r| project_perp(r, t)) {
+            seed
+        } else {
+            initial_normal(t)
         };
         let mut b = t.cross(n_axis);
         if b.length() < 1e-8 {
