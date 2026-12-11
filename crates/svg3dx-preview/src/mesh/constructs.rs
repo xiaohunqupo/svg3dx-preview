@@ -1226,7 +1226,23 @@ fn mesh_sweep(
         PreviewQuality::Fast => 8.0,
         PreviewQuality::Near => 4.0,
     };
-    let path_dense = apply_path_corners_round(&path_pts, corner_radius, deg_per_seg);
+    // Same clearance rule as viewer: path fillet only if R > profile reach.
+    let mut profile_ext = 0.0f32;
+    for &(u, v) in &profile {
+        profile_ext = profile_ext.max((u * u + v * v).sqrt());
+    }
+    let mut min_edge = f32::MAX;
+    for i in 0..path_pts.len().saturating_sub(1) {
+        min_edge = min_edge.min(path_pts[i].sub(path_pts[i + 1]).length());
+    }
+    let planned_r = corner_radius.unwrap_or_else(|| (min_edge * 0.25).max(1e-6));
+    let capped_r = planned_r.min(min_edge * 0.49);
+    let path_dense = if capped_r > profile_ext + 1e-4 {
+        apply_path_corners_round(&path_pts, corner_radius, deg_per_seg)
+    } else {
+        // Profile would cross the bend center → self-intersecting fan / z-fight.
+        path_pts.clone()
+    };
     let t0 = {
         let d = path_dense[1].sub(path_dense[0]);
         if d.length() < 1e-8 {
