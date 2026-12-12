@@ -355,7 +355,57 @@ fn guide_center_at(pts: &[Vec3], cum: &[f32], o0: Vec3, o1: Vec3, t: f32) -> Opt
     Some(q.add(o0.sub(q0).scale(1.0 - t)).add(o1.sub(q1).scale(t)))
 }
 
-fn polyline_tangent_at(pts: &[Vec3], cum: &[f32], s: f32) -> Vec3 {
+/// Tangent at a polyline vertex. Interior points use the in/out bisector
+/// (sweep round frames) so an arc vertex matches the curve, not one chord.
+fn polyline_vertex_tangent(pts: &[Vec3], i: usize) -> Vec3 {
+    if pts.len() < 2 {
+        return Vec3::X;
+    }
+    let last = pts.len() - 1;
+    if i == 0 {
+        let seg = pts[1].sub(pts[0]);
+        return if seg.length() > 1e-8 {
+            seg.normalize()
+        } else {
+            Vec3::X
+        };
+    }
+    if i >= last {
+        let seg = pts[last].sub(pts[last - 1]);
+        return if seg.length() > 1e-8 {
+            seg.normalize()
+        } else {
+            Vec3::X
+        };
+    }
+    let mut tin = pts[i].sub(pts[i - 1]);
+    let mut tout = pts[i + 1].sub(pts[i]);
+    if tin.length() > 1e-8 {
+        tin = tin.normalize();
+    }
+    if tout.length() > 1e-8 {
+        tout = tout.normalize();
+    }
+    let sum = tin.add(tout);
+    if sum.length() > 1e-8 {
+        sum.normalize()
+    } else if tout.length() > 1e-8 {
+        tout
+    } else {
+        Vec3::X
+    }
+}
+
+/// cos(35°). Bisector farther than this off the chord → sharp miter.
+/// Keep in sync with viewer `FRAME_TANGENT_SHARP_DOT`.
+const FRAME_TANGENT_SHARP_DOT: f32 = 0.81915204428;
+
+/// Section-frame tangent: lerp endpoint bisectors on a gentle chord so the
+/// ring (positions and normals) turns inside the chord. A chord-locked ring
+/// with a separately rotated normal makes dN/ds pulse and the specular band.
+/// Sharp miters keep the chord tangent so a long straight leg does not
+/// pre-rotate into the corner; an exact interior vertex still uses the bisector.
+fn polyline_frame_tangent_at(pts: &[Vec3], cum: &[f32], s: f32) -> Vec3 {
     let total = *cum.last().unwrap_or(&0.0);
     if pts.len() < 2 || total < 1e-12 {
         return Vec3::X;
@@ -365,31 +415,106 @@ fn polyline_tangent_at(pts: &[Vec3], cum: &[f32], s: f32) -> Vec3 {
         let a = cum[i];
         let b = cum[i + 1];
         if target <= b + 1e-9 || i + 2 == pts.len() {
-            if i > 0 && (target - a).abs() < 1e-7 {
-                let mut tin = pts[i].sub(pts[i - 1]);
-                let mut tout = pts[i + 1].sub(pts[i]);
-                if tin.length() > 1e-8 {
-                    tin = tin.normalize();
-                }
-                if tout.length() > 1e-8 {
-                    tout = tout.normalize();
-                }
-                let sum = tin.add(tout);
-                return if sum.length() > 1e-8 {
-                    sum.normalize()
-                } else {
-                    tout
-                };
-            }
+            let ta = polyline_vertex_tangent(pts, i);
+            let tb = polyline_vertex_tangent(pts, i + 1);
             let seg = pts[i + 1].sub(pts[i]);
-            return if seg.length() > 1e-8 {
+            let chord = if seg.length() > 1e-8 {
                 seg.normalize()
             } else {
                 Vec3::X
             };
+            let gentle = chord.dot(ta) >= FRAME_TANGENT_SHARP_DOT
+                && chord.dot(tb) >= FRAME_TANGENT_SHARP_DOT;
+            if !gentle {
+                if i > 0 && (target - a).abs() < 1e-7 {
+                    return ta;
+                }
+                return chord;
+            }
+            let span = b - a;
+            let t = if span > 1e-12 {
+                ((target - a) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mixed = ta.lerp(tb, t);
+            return if mixed.length() > 1e-8 {
+                mixed.normalize()
+            } else {
+                tb
+            };
         }
     }
-    pts[pts.len() - 1].sub(pts[pts.len() - 2]).normalize()
+    polyline_vertex_tangent(pts, pts.len() - 1)
+}
+
+struct GuideShade {
+    x: Vec3,
+    y: Vec3,
+    t: Vec3,
+    c: Vec3,
+    uv: Vec<(f32, f32)>,
+}
+
+fn guide_shade_frame(x: Vec3, y: Vec3, t: Vec3, c: Vec3, uv: Vec<(f32, f32)>) -> GuideShade {
+    let tt = {
+        let n = t.normalize();
+        if n.length() < 1e-8 { Vec3::X } else { n }
+    };
+    GuideShade {
+        x,
+        y,
+        t: tt,
+        c,
+        uv,
+    }
+}
+
+fn guide_edge_normal(shade: &[GuideShade], s: usize, e: usize, vi: usize) -> Vec3 {
+    let count = shade[s].uv.len();
+    if count == 0 {
+        return Vec3::X;
+    }
+    let j = (e + 1) % count;
+    let fr = &shade[s];
+    let (u0, v0) = fr.uv[e];
+    let (u1, v1) = fr.uv[j];
+    let edge = fr.x.scale(u1 - u0).add(fr.y.scale(v1 - v0));
+    let s0 = s.saturating_sub(1);
+    let s1 = (s + 1).min(shade.len() - 1);
+    let (pu0, pv0) = shade[s0].uv[vi.min(shade[s0].uv.len() - 1)];
+    let (pu1, pv1) = shade[s1].uv[vi.min(shade[s1].uv.len() - 1)];
+    let chord = shade[s1].c.sub(shade[s0].c).length().max(1e-8);
+    let loft = fr
+        .t
+        .scale(chord)
+        .add(fr.x.scale(pu1 - pu0))
+        .add(fr.y.scale(pv1 - pv0));
+    let n = edge.cross(loft);
+    if n.length() < 1e-8 {
+        let n2 = edge.cross(fr.t);
+        if n2.length() < 1e-8 {
+            Vec3::X
+        } else {
+            n2.normalize()
+        }
+    } else {
+        n.normalize()
+    }
+}
+
+/// Profile vertex normal in the path frame that also placed the ring.
+/// Adjacent edges are averaged (preview rings have no crease groups).
+fn guide_vertex_normal(shade: &[GuideShade], s: usize, vi: usize) -> Vec3 {
+    let count = shade[s].uv.len().max(1);
+    let e_prev = (vi + count - 1) % count;
+    let n = guide_edge_normal(shade, s, e_prev, vi)
+        .add(guide_edge_normal(shade, s, vi % count, vi));
+    if n.length() < 1e-8 {
+        guide_edge_normal(shade, s, vi % count, vi)
+    } else {
+        n.normalize()
+    }
 }
 
 fn rotate_align_vec(v: Vec3, from: Vec3, to: Vec3) -> Vec3 {
@@ -431,7 +556,7 @@ fn transport_guide_axes(
     prev_b: Option<Vec3>,
     seed_n: Option<Vec3>,
 ) -> (Vec3, Vec3, Vec3) {
-    let t = polyline_tangent_at(pts, cum, s);
+    let t = polyline_frame_tangent_at(pts, cum, s);
     let mut n = if let (Some(pn), Some(pt)) = (prev_n, prev_t) {
         rotate_align_vec(pn, pt, t)
     } else if let Some(seed) = seed_n.and_then(|r| project_perp(r, t)) {
@@ -453,6 +578,41 @@ fn transport_guide_axes(
         }
     }
     (t, n, b)
+}
+
+/// Flat end cap on `ring`. Normal is the outward axis (path tangent or section
+/// normal), not averaged with the side. Winding follows that axis.
+fn push_loft_cap(mesh: &mut TriangleMesh, ring: &[Vec3], outward: Vec3) {
+    if ring.len() < 3 {
+        return;
+    }
+    let c = ring_centroid(ring);
+    let n = {
+        let nn = outward.normalize();
+        if nn.length() < 1e-8 {
+            Vec3::Z
+        } else {
+            nn
+        }
+    };
+    let mut geo = Vec3::ZERO;
+    for i in 0..ring.len() {
+        let j = (i + 1) % ring.len();
+        geo = geo.add(ring[i].sub(c).cross(ring[j].sub(c)));
+    }
+    let flip = geo.dot(n) < 0.0;
+    for i in 0..ring.len() {
+        let j = (i + 1) % ring.len();
+        let (a, b) = if flip {
+            (ring[j], ring[i])
+        } else {
+            (ring[i], ring[j])
+        };
+        if a.sub(c).cross(b.sub(c)).length() < 1e-8 {
+            continue;
+        }
+        mesh.push_tri(c, a, b, n);
+    }
 }
 
 fn mesh_loft(
@@ -730,6 +890,7 @@ fn mesh_loft(
     };
 
     let mut skin: Vec<Vec<Vec3>> = Vec::new();
+    let mut guide_shade: Vec<Option<GuideShade>> = Vec::new();
     for s in 0..s_count - 1 {
         let q0 = quats[s];
         let mut q1 = quats[s + 1];
@@ -746,7 +907,7 @@ fn mesh_loft(
             (0.0, 0.0)
         };
         let mut prev_t = if use_guide {
-            Some(polyline_tangent_at(
+            Some(polyline_frame_tangent_at(
                 &guide_pts,
                 guide_cum.as_ref().unwrap(),
                 s0,
@@ -756,7 +917,15 @@ fn mesh_loft(
         };
         let mut prev_n = section_frames.get(s).map(|(n, _)| *n);
         let mut prev_b = section_frames.get(s).map(|(_, b)| *b);
-        for ti in 0..loft_div {
+        // Last span includes t=1 so the closing ring is the path frame, same
+        // as every interior ring. A raw section sits on a different plane and
+        // the last strip tears.
+        let steps = if s + 2 == s_count {
+            loft_div + 1
+        } else {
+            loft_div
+        };
+        for ti in 0..steps {
             let t = ti as f32 / loft_div as f32;
             let shape_w = loft_blend(t, &blend);
             let c = if use_guide {
@@ -771,11 +940,12 @@ fn mesh_loft(
             } else {
                 centers[s].lerp(centers[s + 1], t)
             };
-            let (x_axis, y_axis) = if use_guide && s1 > s0 + 1e-9 {
+            let (x_axis, y_axis, pending) = if use_guide && s1 > s0 + 1e-9 {
                 let s_arc = s0 + (s1 - s0) * t;
+                let cum = guide_cum.as_ref().unwrap();
                 let (tau, n, b) = transport_guide_axes(
                     &guide_pts,
-                    guide_cum.as_ref().unwrap(),
+                    cum,
                     s_arc,
                     prev_t,
                     prev_n,
@@ -785,58 +955,88 @@ fn mesh_loft(
                 prev_t = Some(tau);
                 prev_n = Some(n);
                 prev_b = Some(b);
-                (n, b)
+                (n, b, Some((n, b, tau)))
             } else {
-                q0.slerp(q1, t).xy_axes()
+                let (x, y) = q0.slerp(q1, t).xy_axes();
+                (x, y, None)
             };
             let mut row = Vec::with_capacity(count);
+            let mut row_uv = Vec::with_capacity(count);
             for i in 0..count {
                 let (u0, v0) = uvs[s][i];
                 let (u1, v1) = uvs[s + 1][i];
                 let u = u0 + (u1 - u0) * shape_w;
                 let v = v0 + (v1 - v0) * shape_w;
+                row_uv.push((u, v));
                 row.push(c.add(x_axis.scale(u)).add(y_axis.scale(v)));
+            }
+            if let Some((x, y, tau)) = pending {
+                guide_shade.push(Some(guide_shade_frame(x, y, tau, c, row_uv)));
+            } else {
+                guide_shade.push(None);
             }
             skin.push(row);
         }
     }
-    skin.push(rings[s_count - 1].clone());
 
     let rows = skin.len();
+    let cap_n0 = guide_shade
+        .first()
+        .and_then(|s| s.as_ref().map(|g| g.t.scale(-1.0)));
+    let cap_n1 = guide_shade
+        .last()
+        .and_then(|s| s.as_ref().map(|g| g.t));
     let mut mesh = TriangleMesh::empty(color);
     let mut positions = Vec::with_capacity(rows * count);
     for row in &skin {
         positions.extend_from_slice(row);
     }
-    let mut normals = vec![Vec3::ZERO; positions.len()];
-    let mut ncounts = vec![0u32; positions.len()];
-    for s in 0..rows - 1 {
-        for i in 0..count {
-            let j = (i + 1) % count;
-            let a = s * count + i;
-            let b = s * count + j;
-            let c = (s + 1) * count + j;
-            let d = (s + 1) * count + i;
-            let n = positions[b]
-                .sub(positions[a])
-                .cross(positions[d].sub(positions[a]));
-            if n.length() < 1e-12 {
-                continue;
-            }
-            let n = n.normalize();
-            for idx in [a, b, c, d] {
-                normals[idx] = normals[idx].add(n);
-                ncounts[idx] += 1;
+    let shade_rows: Option<Vec<GuideShade>> =
+        if guide_shade.len() == rows && guide_shade.iter().all(|s| s.is_some()) {
+            Some(guide_shade.into_iter().map(|s| s.unwrap()).collect())
+        } else {
+            None
+        };
+    let normals: Vec<Vec3> = if let Some(shade) = shade_rows.as_ref() {
+        let mut normals = Vec::with_capacity(positions.len());
+        for s in 0..rows {
+            for i in 0..count {
+                normals.push(guide_vertex_normal(shade, s, i));
             }
         }
-    }
-    for i in 0..normals.len() {
-        normals[i] = if ncounts[i] > 0 {
-            normals[i].normalize()
-        } else {
-            Vec3::Z
-        };
-    }
+        normals
+    } else {
+        let mut normals = vec![Vec3::ZERO; positions.len()];
+        let mut ncounts = vec![0u32; positions.len()];
+        for s in 0..rows - 1 {
+            for i in 0..count {
+                let j = (i + 1) % count;
+                let a = s * count + i;
+                let b = s * count + j;
+                let c = (s + 1) * count + j;
+                let d = (s + 1) * count + i;
+                let n = positions[b]
+                    .sub(positions[a])
+                    .cross(positions[d].sub(positions[a]));
+                if n.length() < 1e-12 {
+                    continue;
+                }
+                let n = n.normalize();
+                for idx in [a, b, c, d] {
+                    normals[idx] = normals[idx].add(n);
+                    ncounts[idx] += 1;
+                }
+            }
+        }
+        for i in 0..normals.len() {
+            normals[i] = if ncounts[i] > 0 {
+                normals[i].normalize()
+            } else {
+                Vec3::Z
+            };
+        }
+        normals
+    };
 
     let base = mesh.positions.len() as u32;
     mesh.positions.extend_from_slice(&positions);
@@ -853,27 +1053,11 @@ fn mesh_loft(
     }
 
     if solid {
-        let first = &oriented[0];
-        let last = oriented.last().unwrap();
-        let c0 = ring_centroid(first);
-        let c_n = ring_centroid(last);
-        for i in 0..first.len() {
-            let j = (i + 1) % first.len();
-            mesh.push_tri(
-                c0,
-                first[j],
-                first[i],
-                first[j].sub(c0).cross(first[i].sub(c0)).normalize(),
-            );
-        }
-        for i in 0..last.len() {
-            let j = (i + 1) % last.len();
-            mesh.push_tri(
-                c_n,
-                last[i],
-                last[j],
-                last[i].sub(c_n).cross(last[j].sub(c_n)).normalize(),
-            );
+        if let (Some(first), Some(last)) = (skin.first(), skin.last()) {
+            let n0 = cap_n0.unwrap_or_else(|| section_basis(first).normal.scale(-1.0));
+            let n1 = cap_n1.unwrap_or_else(|| section_basis(last).normal);
+            push_loft_cap(&mut mesh, first, n0);
+            push_loft_cap(&mut mesh, last, n1);
         }
     }
 
