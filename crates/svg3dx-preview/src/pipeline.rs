@@ -5,6 +5,7 @@ use svg3dx_core::{open_document_bytes, DocumentSession, Value};
 
 use crate::error::Result;
 use crate::mesh::mesh_evaluation;
+use crate::nested_docs::{collect_nested_documents, document_dir_from_hint};
 use crate::options::PreviewOptions;
 use crate::render::{encode_png, rasterize_scene, Camera};
 
@@ -27,8 +28,21 @@ pub fn preview_document_bytes(
         .iter()
         .map(|(k, v)| (k.clone(), Value::parse_literal(v)))
         .collect();
-    let (_session, update) =
+
+    let document_dir = document_dir_from_hint(hint_path);
+    let (nested_docs, mut nest_warnings) = collect_nested_documents(
+        &package.main_xml,
+        &package.assets,
+        document_dir.as_deref(),
+    );
+
+    let (mut session, mut update) =
         DocumentSession::open_with(&package.main_xml, params, opts.model.clone())?;
+    if !nested_docs.is_empty() {
+        session.set_nested_documents(nested_docs);
+        update = session.evaluate()?;
+    }
+
     let mut scene = mesh_evaluation(&update.result, opts.quality, &package.assets);
     let aspect = opts.width as f32 / opts.height.max(1) as f32;
     let aabb = scene.aabb();
@@ -67,6 +81,7 @@ pub fn preview_document_bytes(
     );
     let png = encode_png(&fb)?;
     let mut warnings = update.result.warnings;
+    warnings.append(&mut nest_warnings);
     warnings.append(&mut scene.warnings);
     Ok(PreviewOutput { png, warnings })
 }

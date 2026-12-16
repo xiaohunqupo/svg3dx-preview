@@ -67,7 +67,11 @@ fn mesh_extrude(
     if rings.is_empty() {
         return None;
     }
-    let length = num(params, "length", 1.0).max(1e-6) as f32;
+    let length = num(params, "length", 1.0);
+    if !(length.is_finite() && length > 0.0) {
+        return None;
+    }
+    let length = length as f32;
     let mut dir = if params.get("dir").and_then(|v| v.as_vector()).is_some() {
         vec3_param(params, "dir", [0.0, 0.0, 1.0])
     } else {
@@ -110,7 +114,12 @@ fn mesh_revolve(
 ) -> Option<TriangleMesh> {
     let section = section_map(params)?;
     let solid = as_bool(params.get("solid"), true);
-    let angle_deg = num(params, "angle", 360.0).clamp(0.0, 360.0) as f32;
+    let angle_deg = num(params, "angle", 360.0).clamp(0.0, 360.0);
+    // angle=0 is degenerate (no revolved sweep).
+    if !(angle_deg > 0.0) {
+        return None;
+    }
+    let angle_deg = angle_deg as f32;
     // Match viewer: max(32, ceil(96 * angle/360)); Fast uses a lighter budget.
     let segs = match quality {
         PreviewQuality::Fast => ((48.0 * (angle_deg / 360.0)).ceil() as u32).max(24),

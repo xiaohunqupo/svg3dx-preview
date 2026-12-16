@@ -7,6 +7,10 @@ use crate::math::{Mat4, Vec3};
 use crate::mesh::types::TriangleMesh;
 use crate::options::PreviewQuality;
 
+fn is_positive(n: f64) -> bool {
+    n.is_finite() && n > 0.0
+}
+
 pub fn mesh_solid(
     kind: PrimitiveKind,
     params: &IndexMap<String, Value>,
@@ -14,14 +18,14 @@ pub fn mesh_solid(
     quality: PreviewQuality,
 ) -> Option<TriangleMesh> {
     match kind {
-        PrimitiveKind::Box => Some(mesh_box(params, color)),
-        PrimitiveKind::Sphere => Some(mesh_sphere(params, color, quality)),
-        PrimitiveKind::Cylinder => Some(mesh_cylinder(params, color, quality)),
-        PrimitiveKind::Cone => Some(mesh_cone(params, color, quality)),
-        PrimitiveKind::Torus => Some(mesh_torus(params, color, quality)),
-        PrimitiveKind::SectorCylinder => Some(mesh_sector_cylinder(params, color, quality)),
-        PrimitiveKind::Wedge => Some(mesh_wedge(params, color)),
-        PrimitiveKind::Pyramid => Some(mesh_pyramid(params, color)),
+        PrimitiveKind::Box => mesh_box(params, color),
+        PrimitiveKind::Sphere => mesh_sphere(params, color, quality),
+        PrimitiveKind::Cylinder => mesh_cylinder(params, color, quality),
+        PrimitiveKind::Cone => mesh_cone(params, color, quality),
+        PrimitiveKind::Torus => mesh_torus(params, color, quality),
+        PrimitiveKind::SectorCylinder => mesh_sector_cylinder(params, color, quality),
+        PrimitiveKind::Wedge => mesh_wedge(params, color),
+        PrimitiveKind::Pyramid => mesh_pyramid(params, color),
         PrimitiveKind::Prism => mesh_prism(params, color),
         PrimitiveKind::Extrude
         | PrimitiveKind::Revolve
@@ -96,11 +100,62 @@ fn vec3(params: &IndexMap<String, Value>, key: &str, fallback: [f64; 3]) -> Vec3
     Vec3::new(fallback[0] as f32, fallback[1] as f32, fallback[2] as f32)
 }
 
-fn mesh_box(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMesh {
-    let l = num(params, "length", 1.0).max(1e-6) as f32;
-    let w = num(params, "width", 1.0).max(1e-6) as f32;
-    let h = num(params, "height", 1.0).max(1e-6) as f32;
-    mesh_box_size(l as f64, w as f64, h as f64, color)
+fn mesh_box(params: &IndexMap<String, Value>, color: [f32; 4]) -> Option<TriangleMesh> {
+    // Viewer: BoxGeometry → translate(l/2,w/2,h/2) → bake lengthVec/widthVec.
+    // Corner at origin in length×width×height, then orthonormal frame.
+    let l = num(params, "length", 1.0);
+    let w = num(params, "width", 1.0);
+    let h = num(params, "height", 1.0);
+    if !is_positive(l) || !is_positive(w) || !is_positive(h) {
+        return None;
+    }
+    let (x, y, z) = orthonormal_frame(
+        vec3(params, "lengthVec", [1.0, 0.0, 0.0]),
+        vec3(params, "widthVec", [0.0, 1.0, 0.0]),
+    );
+    let l = l as f32;
+    let w = w as f32;
+    let h = h as f32;
+    let map = |lx: f32, ly: f32, lz: f32| x.scale(lx).add(y.scale(ly)).add(z.scale(lz));
+    let mut mesh = TriangleMesh::empty(color);
+    // Faces in [0,l]×[0,w]×[0,h] (same winding family as centered AABB).
+    mesh.push_quad(
+        map(l, 0.0, 0.0),
+        map(l, w, 0.0),
+        map(l, w, h),
+        map(l, 0.0, h),
+    ); // +length
+    mesh.push_quad(
+        map(0.0, 0.0, h),
+        map(0.0, w, h),
+        map(0.0, w, 0.0),
+        map(0.0, 0.0, 0.0),
+    ); // −length
+    mesh.push_quad(
+        map(0.0, w, 0.0),
+        map(0.0, w, h),
+        map(l, w, h),
+        map(l, w, 0.0),
+    ); // +width
+    mesh.push_quad(
+        map(0.0, 0.0, h),
+        map(0.0, 0.0, 0.0),
+        map(l, 0.0, 0.0),
+        map(l, 0.0, h),
+    ); // −width
+    mesh.push_quad(
+        map(0.0, 0.0, h),
+        map(l, 0.0, h),
+        map(l, w, h),
+        map(0.0, w, h),
+    ); // +height
+    mesh.push_quad(
+        map(l, 0.0, 0.0),
+        map(0.0, 0.0, 0.0),
+        map(0.0, w, 0.0),
+        map(l, w, 0.0),
+    ); // −height
+    Some(mesh)
 }
 
 fn mesh_box_size(l: f64, w: f64, h: f64, color: [f32; 4]) -> TriangleMesh {
@@ -108,7 +163,7 @@ fn mesh_box_size(l: f64, w: f64, h: f64, color: [f32; 4]) -> TriangleMesh {
     let hy = (w as f32) * 0.5;
     let hz = (h as f32) * 0.5;
     let mut mesh = TriangleMesh::empty(color);
-    // Faces: +X -X +Y -Y +Z -Z (centered, match THREE.BoxGeometry)
+    // Faces: +X -X +Y -Y +Z -Z (centered, match THREE.BoxGeometry) — AABB placeholders only.
     let p = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
     mesh.push_quad(p(hx, -hy, -hz), p(hx, hy, -hz), p(hx, hy, hz), p(hx, -hy, hz));
     mesh.push_quad(p(-hx, -hy, hz), p(-hx, hy, hz), p(-hx, hy, -hz), p(-hx, -hy, -hz));
@@ -123,8 +178,12 @@ fn mesh_sphere(
     params: &IndexMap<String, Value>,
     color: [f32; 4],
     quality: PreviewQuality,
-) -> TriangleMesh {
-    let r = num(params, "radius", 1.0).max(1e-6) as f32;
+) -> Option<TriangleMesh> {
+    let r = num(params, "radius", 1.0);
+    if !is_positive(r) {
+        return None;
+    }
+    let r = r as f32;
     let center = vec3(params, "center", [0.0, 0.0, 0.0]);
     let (w_seg, h_seg) = quality.sphere_segments();
     let mut mesh = TriangleMesh::empty(color);
@@ -167,28 +226,39 @@ fn mesh_sphere(
             }
         }
     }
-    mesh
+    Some(mesh)
 }
 
 fn mesh_cylinder(
     params: &IndexMap<String, Value>,
     color: [f32; 4],
     quality: PreviewQuality,
-) -> TriangleMesh {
-    let d = num(params, "diameter", 1.0).max(1e-6) as f32;
+) -> Option<TriangleMesh> {
+    let d = num(params, "diameter", 1.0);
+    if !is_positive(d) {
+        return None;
+    }
+    let d = d as f32;
     let segs = quality.cylinder_segments();
     if has_param(params, "bottomCenterPt") || has_param(params, "topCenterPt") {
         let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
         let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
-        let height = bottom.sub(top).length().max(1e-6);
+        let height = bottom.sub(top).length();
+        if !is_positive(height as f64) {
+            return None;
+        }
         let mut mesh = cylinder_y(d * 0.5, d * 0.5, height, segs, true, color);
         align_axis_y(&mut mesh, bottom, top);
-        mesh
+        Some(mesh)
     } else {
-        let height = num(params, "height", 1.0).max(1e-6) as f32;
+        let height = num(params, "height", 1.0);
+        if !is_positive(height) {
+            return None;
+        }
+        let height = height as f32;
         let mut mesh = cylinder_y(d * 0.5, d * 0.5, height, segs, true, color);
         orient_y_cylinder_to_z_bottom(&mut mesh, height);
-        mesh
+        Some(mesh)
     }
 }
 
@@ -196,23 +266,36 @@ fn mesh_cone(
     params: &IndexMap<String, Value>,
     color: [f32; 4],
     quality: PreviewQuality,
-) -> TriangleMesh {
-    let bottom_d = num(params, "bottomDiameter", 1.0).max(0.0) as f32;
-    let top_d = num(params, "topDiameter", 0.0).max(0.0) as f32;
+) -> Option<TriangleMesh> {
+    // Spec §3.2.2: bottomDiameter / height > 0; topDiameter may be 0 (tip).
+    let bottom_d = num(params, "bottomDiameter", 1.0);
+    let top_d = num(params, "topDiameter", 0.0);
+    if !is_positive(bottom_d) || !(top_d.is_finite() && top_d >= 0.0) {
+        return None;
+    }
+    let bottom_d = bottom_d as f32;
+    let top_d = top_d as f32;
     let segs = quality.cylinder_segments();
     // THREE CylinderGeometry(radiusTop, radiusBottom, height)
     if has_param(params, "bottomCenterPt") || has_param(params, "topCenterPt") {
         let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
         let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
-        let height = bottom.sub(top).length().max(1e-6);
+        let height = bottom.sub(top).length();
+        if !is_positive(height as f64) {
+            return None;
+        }
         let mut mesh = cylinder_y(top_d * 0.5, bottom_d * 0.5, height, segs, true, color);
         align_axis_y(&mut mesh, bottom, top);
-        mesh
+        Some(mesh)
     } else {
-        let height = num(params, "height", 1.0).max(1e-6) as f32;
+        let height = num(params, "height", 1.0);
+        if !is_positive(height) {
+            return None;
+        }
+        let height = height as f32;
         let mut mesh = cylinder_y(top_d * 0.5, bottom_d * 0.5, height, segs, true, color);
         orient_y_cylinder_to_z_bottom(&mut mesh, height);
-        mesh
+        Some(mesh)
     }
 }
 
@@ -327,19 +410,31 @@ fn mesh_sector_cylinder(
     params: &IndexMap<String, Value>,
     color: [f32; 4],
     quality: PreviewQuality,
-) -> TriangleMesh {
-    let d = num(params, "diameter", 1.0).max(1e-6) as f32;
-    let angle_deg = num(params, "angle", 360.0).clamp(0.0, 360.0) as f32;
+) -> Option<TriangleMesh> {
+    let d = num(params, "diameter", 1.0);
+    let angle_deg = num(params, "angle", 360.0).clamp(0.0, 360.0);
+    // angle=0 is degenerate (no azimuth sweep).
+    if !is_positive(d) || !(angle_deg > 0.0) {
+        return None;
+    }
+    let d = d as f32;
+    let angle_deg = angle_deg as f32;
     let legacy_axis =
         has_param(params, "bottomCenterPt") || has_param(params, "topCenterPt");
     let (bottom, top, height) = if legacy_axis {
         let bottom = vec3(params, "bottomCenterPt", [0.0, 0.0, 0.0]);
         let top = vec3(params, "topCenterPt", [0.0, 0.0, 1.0]);
-        let height = bottom.sub(top).length().max(1e-6);
+        let height = bottom.sub(top).length();
+        if !is_positive(height as f64) {
+            return None;
+        }
         (bottom, top, height)
     } else {
-        let height = num(params, "height", 1.0).max(1e-6) as f32;
-        (Vec3::ZERO, Vec3::Z, height)
+        let height = num(params, "height", 1.0);
+        if !is_positive(height) {
+            return None;
+        }
+        (Vec3::ZERO, Vec3::Z, height as f32)
     };
     let segs = ((quality.cylinder_segments() as f32) * (angle_deg / 360.0).max(0.05))
         .ceil()
@@ -417,17 +512,23 @@ fn mesh_sector_cylinder(
     } else {
         settle_z_bottom_at_origin(&mut mesh, height);
     }
-    mesh
+    Some(mesh)
 }
 
 fn mesh_torus(
     params: &IndexMap<String, Value>,
     color: [f32; 4],
     quality: PreviewQuality,
-) -> TriangleMesh {
-    let d1 = num(params, "diameter1", 1.0).max(1e-6) as f32;
-    let d2 = num(params, "diameter2", 0.2).max(1e-6) as f32;
-    let angle_deg = num(params, "angle", 360.0).clamp(0.0, 360.0) as f32;
+) -> Option<TriangleMesh> {
+    let d1 = num(params, "diameter1", 1.0);
+    let d2 = num(params, "diameter2", 0.2);
+    let angle_deg = num(params, "angle", 360.0).clamp(0.0, 360.0);
+    if !is_positive(d1) || !is_positive(d2) || !(angle_deg > 0.0) {
+        return None;
+    }
+    let d1 = d1 as f32;
+    let d2 = d2 as f32;
+    let angle_deg = angle_deg as f32;
     let center = vec3(params, "torusCenterPt", [0.0, 0.0, 0.0]);
     let mut normal = vec3(params, "normal", [0.0, 0.0, 1.0]).normalize();
     if normal.length() < 1e-6 {
@@ -480,7 +581,7 @@ fn mesh_torus(
     let quat = quat_from_unit_vectors(Vec3::Z, normal);
     let xf = Mat4::from_quat_trans(quat.0, quat.1, quat.2, quat.3, center);
     mesh.transform(xf);
-    mesh
+    Some(mesh)
 }
 
 fn orthonormal_frame(length_dir: Vec3, width_dir: Vec3) -> (Vec3, Vec3, Vec3) {
@@ -500,11 +601,17 @@ fn orthonormal_frame(length_dir: Vec3, width_dir: Vec3) -> (Vec3, Vec3, Vec3) {
     (x, y, z)
 }
 
-fn mesh_wedge(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMesh {
+fn mesh_wedge(params: &IndexMap<String, Value>, color: [f32; 4]) -> Option<TriangleMesh> {
     // Match viewer `buildWedgeGeometry` (AutoCAD-style; CCW from outside).
-    let l = num(params, "length", 1.0).max(1e-6) as f32;
-    let w = num(params, "width", 1.0).max(1e-6) as f32;
-    let h = num(params, "height", 1.0).max(1e-6) as f32;
+    let l = num(params, "length", 1.0);
+    let w = num(params, "width", 1.0);
+    let h = num(params, "height", 1.0);
+    if !is_positive(l) || !is_positive(w) || !is_positive(h) {
+        return None;
+    }
+    let l = l as f32;
+    let w = w as f32;
+    let h = h as f32;
     let top_l = num(params, "topLength", 0.0).clamp(0.0, l as f64) as f32;
     let (x, y, z) = orthonormal_frame(
         vec3(params, "lengthVec", [1.0, 0.0, 0.0]),
@@ -546,13 +653,20 @@ fn mesh_wedge(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMesh
             a0wh.sub(a0w0).cross(a_lw0.sub(a0w0)).normalize(),
         );
     }
-    mesh
+    Some(mesh)
 }
 
-fn mesh_pyramid(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMesh {
-    let l = num(params, "length", 1.0).max(1e-6) as f32;
-    let w = num(params, "width", 1.0).max(1e-6) as f32;
-    let h = num(params, "height", 1.0).max(1e-6) as f32;
+fn mesh_pyramid(params: &IndexMap<String, Value>, color: [f32; 4]) -> Option<TriangleMesh> {
+    // Match viewer `buildPyramidGeometry`: base centered in XY, apex/top along +Z.
+    let l = num(params, "length", 1.0);
+    let w = num(params, "width", 1.0);
+    let h = num(params, "height", 1.0);
+    if !is_positive(l) || !is_positive(w) || !is_positive(h) {
+        return None;
+    }
+    let l = l as f32;
+    let w = w as f32;
+    let h = h as f32;
     let top_l = num(params, "topLength", 0.0).max(0.0) as f32;
     let top_w = params
         .get("topWidth")
@@ -565,43 +679,44 @@ fn mesh_pyramid(params: &IndexMap<String, Value>, color: [f32; 4]) -> TriangleMe
         vec3(params, "widthVec", [0.0, 1.0, 0.0]),
     );
     let map = |lx: f32, ly: f32, lz: f32| x.scale(lx).add(y.scale(ly)).add(z.scale(lz));
-    let b0 = map(0.0, 0.0, 0.0);
-    let b1 = map(l, 0.0, 0.0);
-    let b2 = map(l, w, 0.0);
-    let b3 = map(0.0, w, 0.0);
-    let ox = (l - top_l) * 0.5;
-    let oy = (w - top_w) * 0.5;
-    let t0 = map(ox, oy, h);
-    let t1 = map(ox + top_l, oy, h);
-    let t2 = map(ox + top_l, oy + top_w, h);
-    let t3 = map(ox, oy + top_w, h);
+    let b0 = map(-l * 0.5, -w * 0.5, 0.0);
+    let b1 = map(l * 0.5, -w * 0.5, 0.0);
+    let b2 = map(l * 0.5, w * 0.5, 0.0);
+    let b3 = map(-l * 0.5, w * 0.5, 0.0);
     let mut mesh = TriangleMesh::empty(color);
-    mesh.push_quad(b0, b1, b2, b3);
+    // Base (−Z): match viewer winding b0→b3→b2→b1
+    mesh.push_quad(b0, b3, b2, b1);
     if top_l < 1e-6 && top_w < 1e-6 {
-        let apex = map(l * 0.5, w * 0.5, h);
+        let apex = map(0.0, 0.0, h);
         mesh.push_tri(b0, b1, apex, b1.sub(b0).cross(apex.sub(b0)).normalize());
         mesh.push_tri(b1, b2, apex, b2.sub(b1).cross(apex.sub(b1)).normalize());
         mesh.push_tri(b2, b3, apex, b3.sub(b2).cross(apex.sub(b2)).normalize());
         mesh.push_tri(b3, b0, apex, b0.sub(b3).cross(apex.sub(b3)).normalize());
     } else {
+        let t0 = map(-top_l * 0.5, -top_w * 0.5, h);
+        let t1 = map(top_l * 0.5, -top_w * 0.5, h);
+        let t2 = map(top_l * 0.5, top_w * 0.5, h);
+        let t3 = map(-top_l * 0.5, top_w * 0.5, h);
         mesh.push_quad(t0, t1, t2, t3);
         mesh.push_quad(b0, b1, t1, t0);
         mesh.push_quad(b1, b2, t2, t1);
         mesh.push_quad(b2, b3, t3, t2);
         mesh.push_quad(b3, b0, t0, t3);
     }
-    mesh
+    Some(mesh)
 }
 
 fn mesh_prism(params: &IndexMap<String, Value>, color: [f32; 4]) -> Option<TriangleMesh> {
     // Match viewer `buildPrismGeometry`: regular n-gon, base center at origin, +Z height.
     let sides = num(params, "sides", 6.0).trunc() as i32;
-    let radius = num(params, "radius", 50.0) as f32;
-    if sides < 3 || !(radius > 0.0) {
+    let radius = num(params, "radius", 50.0);
+    let height = num(params, "height", 100.0);
+    if sides < 3 || !is_positive(radius) || !is_positive(height) {
         return None;
     }
     let n = sides as usize;
-    let height = num(params, "height", 100.0).max(1e-6) as f32;
+    let radius = radius as f32;
+    let height = height as f32;
     let mut pts = Vec::with_capacity(n);
     for i in 0..n {
         let th = (i as f32) * std::f32::consts::TAU / n as f32;

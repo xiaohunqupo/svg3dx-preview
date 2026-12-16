@@ -10,6 +10,7 @@ pub struct Appearance {
     pub roughness: f32,
 }
 
+#[derive(Clone)]
 pub struct MaterialLibrary {
     custom: IndexMap<String, MaterialDesc>,
     pub map_warnings: Vec<String>,
@@ -27,6 +28,15 @@ impl MaterialLibrary {
             custom,
             map_warnings,
         }
+    }
+
+    /// Merge nested recipe materials (nested ids overwrite parent on conflict).
+    pub fn merge_from(&mut self, other: &MaterialLibrary) {
+        for (id, m) in &other.custom {
+            self.custom.insert(id.clone(), m.clone());
+        }
+        self.map_warnings
+            .extend(other.map_warnings.iter().cloned());
     }
 
     pub fn resolve(&self, styles: &IndexMap<String, Value>) -> Appearance {

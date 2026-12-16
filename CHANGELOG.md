@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-16
+
+### Added
+
+- Nested `<s3dx:svg3dx>` recipes: load sibling / package recipe XML, pass through `DocumentSession::set_nested_documents`, and expand `GeometryInstruction::Svg3dxRef` from `EvaluationResult.nested` (aligns with core 0.2.12 / viewer 0.2.17)
+
+### Changed
+
+- Depends on `svg3dx-core` 0.2.12
+- Box meshes bake `lengthVec` / `widthVec` with the corner at the origin (viewer-aligned); pyramid base is centered in XY
+- Non-positive length / diameter / radius / height (and `angle="0"` on sector-cylinder / torus / revolve) skip meshing instead of clamping (spec §3.2.2; cone `topDiameter="0"` stays valid)
+- CI / release pin `svg3dx-core` checkout to `v0.2.12`
+
 ## [0.2.12] - 2026-12-12
 
 ### Changed
@@ -132,6 +145,7 @@ Aligned with svg3dx draft 0.2 via `svg3dx-core` 0.2.0. Positioning points are no
 - Active-model `<s3dx:use>` transforms; glTF Y-up → Z-up + default scene walk
 - Curve tubes for `line` / `arc` / `path`; solid primitives; construct AABB placeholders
 
+[0.2.13]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.9...v0.2.10

@@ -11,6 +11,7 @@
 pub mod error;
 pub mod math;
 pub mod mesh;
+pub mod nested_docs;
 pub mod options;
 pub mod pipeline;
 pub mod render;
@@ -100,6 +101,37 @@ mod tests {
             out.png.len() > 2_000,
             "expected non-trivial glTF preview, got {}",
             out.png.len()
+        );
+    }
+
+    #[test]
+    fn preview_nested_svg3dx_sample_if_present() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../svg3dx/samples/draft-0.2/draft-0.2-nested-svg3dx.svg3dx");
+        if !path.exists() {
+            return;
+        }
+        let opts = PreviewOptions {
+            width: 128,
+            height: 128,
+            quality: PreviewQuality::Fast,
+            ..PreviewOptions::default()
+        };
+        let out = preview_file(&path, &opts).unwrap();
+        assert!(out.png.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert!(
+            out.png.len() > 500,
+            "expected nested recipe geometry in PNG, got {} bytes; warnings={:?}",
+            out.png.len(),
+            out.warnings
+        );
+        assert!(
+            !out
+                .warnings
+                .iter()
+                .any(|w| w.contains("missing nested result")),
+            "nested results should resolve: {:?}",
+            out.warnings
         );
     }
 }

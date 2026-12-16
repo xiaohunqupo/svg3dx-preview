@@ -19,6 +19,8 @@ pub struct MeshContext<'a> {
     pub assets: &'a IndexMap<String, Vec<u8>>,
     pub materials: MaterialLibrary,
     pub groups: IndexMap<String, &'a GeometryInstruction>,
+    /// Nested recipe results keyed by fingerprint (`href|model|params…`).
+    pub nested: &'a IndexMap<String, EvaluationResult>,
     pub warnings: &'a mut Vec<String>,
 }
 
@@ -47,6 +49,7 @@ pub fn mesh_evaluation(
             assets,
             materials,
             groups,
+            nested: &result.nested,
             warnings: &mut warnings,
         };
 
@@ -79,6 +82,18 @@ fn resolve_active_model(result: &EvaluationResult) -> Option<&ModelDesc> {
         }
     }
     result.models.iter().find(|m| m.active)
+}
+
+fn resolve_preferred_model<'a>(
+    result: &'a EvaluationResult,
+    preferred_model_id: &str,
+) -> Option<&'a ModelDesc> {
+    if !preferred_model_id.is_empty() {
+        if let Some(m) = result.models.iter().find(|m| m.id == preferred_model_id) {
+            return Some(m);
+        }
+    }
+    resolve_active_model(result)
 }
 
 fn collect_instruction(
@@ -166,6 +181,74 @@ fn collect_instruction(
                 collect_instruction(src, xf, ctx, scene);
             }
         }
+        GeometryInstruction::Svg3dxRef {
+            nested_key,
+            model,
+            transform,
+            href,
+            ..
+        } => {
+            let xf = parent.mul(Mat4::from_core(transform));
+            let Some(nested) = ctx.nested.get(nested_key) else {
+                ctx.warnings.push(format!(
+                    "svg3dx_ref missing nested result for '{nested_key}' (href={href})"
+                ));
+                return;
+            };
+            append_nested_geometry(nested, model, xf, ctx, scene);
+        }
+    }
+}
+
+/// Expand a nested EvaluationResult under an opaque Svg3dxRef (viewer appendNestedGeometry).
+fn append_nested_geometry(
+    nested: &EvaluationResult,
+    preferred_model_id: &str,
+    parent: Mat4,
+    parent_ctx: &mut MeshContext<'_>,
+    scene: &mut MeshScene,
+) {
+    let mut groups = IndexMap::new();
+    for inst in &nested.instructions {
+        if let GeometryInstruction::Group {
+            id: Some(id), ..
+        } = inst
+        {
+            groups.insert(id.clone(), inst);
+        }
+    }
+
+    let mut materials = parent_ctx.materials.clone();
+    let nested_lib = MaterialLibrary::from_descs(&nested.materials);
+    materials.merge_from(&nested_lib);
+    parent_ctx
+        .warnings
+        .extend(std::mem::take(&mut materials.map_warnings));
+
+    let mut nested_ctx = MeshContext {
+        quality: parent_ctx.quality,
+        assets: parent_ctx.assets,
+        materials,
+        groups,
+        nested: &nested.nested,
+        warnings: parent_ctx.warnings,
+    };
+
+    if let Some(model) = resolve_preferred_model(nested, preferred_model_id)
+        .filter(|m| !m.uses.is_empty())
+    {
+        for u in &model.uses {
+            let Some(src) = nested_ctx.groups.get(&u.group_id).copied() else {
+                continue;
+            };
+            let xf = parent.mul(Mat4::from_core(&u.transform));
+            collect_instruction(src, xf, &mut nested_ctx, scene);
+        }
+        return;
+    }
+
+    for inst in &nested.instructions {
+        collect_instruction(inst, parent, &mut nested_ctx, scene);
     }
 }
 
