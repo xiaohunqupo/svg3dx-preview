@@ -7,10 +7,10 @@ use svg3dx_core::{PrimitiveKind, Value};
 use crate::math::{Mat4, Vec3};
 use crate::mesh::section::{
     as_bool, path_points_3d_quality, revolve_default_xf, ring_centroid, section_frame,
-    section_map, parse_section_profiles_2d, section_profiles_3d_posed, SectionProfile3D,
-    ParentPose,
+    section_map, parse_section_profiles_2d, section_open_line_strips,
+    section_profiles_3d_posed, SectionProfile3D, ParentPose,
 };
-use crate::mesh::types::TriangleMesh;
+use crate::mesh::types::{LineStrip, TriangleMesh};
 use crate::options::PreviewQuality;
 
 pub fn mesh_construct(
@@ -27,6 +27,57 @@ pub fn mesh_construct(
         PrimitiveKind::Pipe => mesh_pipe(params, color, quality),
         PrimitiveKind::Section => mesh_section_face(params, color, quality),
         _ => None,
+    }
+}
+
+/// Open section stroke wires alongside construct / standalone section meshes.
+pub fn mesh_construct_open_wires(
+    kind: PrimitiveKind,
+    params: &IndexMap<String, Value>,
+    color: [f32; 4],
+    quality: PreviewQuality,
+) -> Vec<LineStrip> {
+    match kind {
+        PrimitiveKind::Section => {
+            section_open_line_strips(params, color, quality, ParentPose::default())
+        }
+        PrimitiveKind::Extrude => {
+            let Some(section) = section_map(params) else {
+                return Vec::new();
+            };
+            // Same parent pose as `mesh_extrude`.
+            let parent = ParentPose {
+                origin: vec3_param(params, "origin", [0.0, 0.0, 0.0]),
+                normal: {
+                    let n = vec3_param(params, "normal", [0.0, 0.0, 1.0]);
+                    if n.length() < 1e-8 {
+                        Vec3::Z
+                    } else {
+                        n.normalize()
+                    }
+                },
+                x_dir: vec3_param(params, "xDir", [1.0, 0.0, 0.0]),
+            };
+            section_open_line_strips(section, color, quality, parent)
+        }
+        PrimitiveKind::Loft => {
+            let Some(Value::List(sections)) = params.get("sections") else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for sec in sections {
+                let Value::Map(map) = sec else { continue };
+                out.extend(section_open_line_strips(
+                    map,
+                    color,
+                    quality,
+                    ParentPose::default(),
+                ));
+            }
+            out
+        }
+        // Sweep / revolve open wires need path/body frames; omit until aligned.
+        _ => Vec::new(),
     }
 }
 

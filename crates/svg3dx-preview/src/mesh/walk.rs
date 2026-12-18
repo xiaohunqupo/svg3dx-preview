@@ -6,7 +6,7 @@ use svg3dx_core::{
 };
 
 use crate::math::Mat4;
-use crate::mesh::constructs::mesh_construct;
+use crate::mesh::constructs::{mesh_construct, mesh_construct_open_wires};
 use crate::mesh::curves;
 use crate::mesh::gltf_load;
 use crate::mesh::solids::{mesh_aabb_placeholder, mesh_solid};
@@ -120,9 +120,21 @@ fn collect_instruction(
             {
                 line.transform(xf);
                 scene.lines.push(line);
-            } else if let Some(mut mesh) = build_primitive(*kind, params, appearance, ctx) {
-                mesh.transform(xf);
-                scene.meshes.push(mesh);
+            } else {
+                if let Some(mut mesh) = build_primitive(*kind, params, appearance, ctx) {
+                    mesh.transform(xf);
+                    scene.meshes.push(mesh);
+                }
+                // Standalone section / construct profile open curves → stroke wires.
+                for mut line in mesh_construct_open_wires(
+                    *kind,
+                    params,
+                    appearance.color,
+                    ctx.quality,
+                ) {
+                    line.transform(xf);
+                    scene.lines.push(line);
+                }
             }
         }
         GeometryInstruction::Group {

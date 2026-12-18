@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 use svg3dx_core::Value;
 
 use crate::math::{Mat4, Vec3};
+use crate::mesh::types::LineStrip;
 use crate::options::PreviewQuality;
 
 #[derive(Debug, Clone)]
@@ -389,6 +390,40 @@ pub fn section_profiles_3d_posed(
             }
         }
         out.push(SectionProfile3D { outer, holes });
+    }
+    out
+}
+
+/// Open (non-closed) section polylines → stroke wires (viewer `buildSectionOpenCurveGeometries`).
+pub fn section_open_line_strips(
+    section: &IndexMap<String, Value>,
+    color: [f32; 4],
+    quality: PreviewQuality,
+    parent: ParentPose,
+) -> Vec<LineStrip> {
+    let frame = section_frame_posed(section, parent);
+    let width_px = match quality {
+        PreviewQuality::Fast => 1.75,
+        PreviewQuality::Near => 2.0,
+    };
+    let mut out = Vec::new();
+    for poly in section_polylines_2d(section, quality) {
+        if poly.closed || poly.points.len() < 2 {
+            continue;
+        }
+        let points: Vec<Vec3> = poly
+            .points
+            .iter()
+            .map(|(u, v)| frame.map2(*u, *v))
+            .collect();
+        if points.len() < 2 {
+            continue;
+        }
+        out.push(LineStrip {
+            points,
+            color,
+            width_px,
+        });
     }
     out
 }
