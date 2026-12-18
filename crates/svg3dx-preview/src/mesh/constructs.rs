@@ -7,7 +7,8 @@ use svg3dx_core::{PrimitiveKind, Value};
 use crate::math::{Mat4, Vec3};
 use crate::mesh::section::{
     as_bool, path_points_3d_quality, revolve_default_xf, ring_centroid, section_frame,
-    section_map, section_polylines_2d, section_ring_3d_posed, section_rings_3d_posed, ParentPose,
+    section_map, parse_section_profiles_2d, section_profiles_3d_posed, SectionProfile3D,
+    ParentPose,
 };
 use crate::mesh::types::TriangleMesh;
 use crate::options::PreviewQuality;
@@ -24,7 +25,155 @@ pub fn mesh_construct(
         PrimitiveKind::Loft => mesh_loft(params, color, quality),
         PrimitiveKind::Sweep => mesh_sweep(params, color, quality),
         PrimitiveKind::Pipe => mesh_pipe(params, color, quality),
+        PrimitiveKind::Section => mesh_section_face(params, color, quality),
         _ => None,
+    }
+}
+
+fn push_triangulated_cap(
+    mesh: &mut TriangleMesh,
+    ring: &[Vec3],
+    normal: Vec3,
+    holes: &[Vec<Vec3>],
+) {
+    for [a, b, c] in triangulate_polygon_3d(ring, normal, holes) {
+        mesh.push_tri(a, b, c, normal);
+    }
+}
+
+fn triangulate_polygon_3d(
+    ring: &[Vec3],
+    normal: Vec3,
+    holes: &[Vec<Vec3>],
+) -> Vec<[Vec3; 3]> {
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    let mut n = normal;
+    if n.length() < 1e-8 {
+        n = Vec3::Z;
+    } else {
+        n = n.normalize();
+    }
+    let mut u = if n.z.abs() < 0.9 {
+        Vec3::Z.cross(n)
+    } else {
+        Vec3::Y.cross(n)
+    };
+    if u.length() < 1e-8 {
+        u = Vec3::X;
+    } else {
+        u = u.normalize();
+    }
+    let v = n.cross(u).normalize();
+    let origin = ring[0];
+    let to2 = |p: Vec3| -> (f64, f64) {
+        let d = p.sub(origin);
+        (d.dot(u) as f64, d.dot(v) as f64)
+    };
+    let mut flat: Vec<f64> = Vec::new();
+    let mut all_pts: Vec<Vec3> = ring.to_vec();
+    for p in ring {
+        let (x, y) = to2(*p);
+        flat.push(x);
+        flat.push(y);
+    }
+    let mut hole_idx = Vec::new();
+    let mut offset = ring.len();
+    for h in holes {
+        if h.len() < 3 {
+            continue;
+        }
+        hole_idx.push(offset);
+        for p in h {
+            all_pts.push(*p);
+            let (x, y) = to2(*p);
+            flat.push(x);
+            flat.push(y);
+        }
+        offset += h.len();
+    }
+    let Ok(indices) = earcutr::earcut(&flat, &hole_idx, 2) else {
+        return Vec::new();
+    };
+    let mut tris = Vec::new();
+    for chunk in indices.chunks(3) {
+        if chunk.len() < 3 {
+            continue;
+        }
+        let a = all_pts[chunk[0]];
+        let b = all_pts[chunk[1]];
+        let c = all_pts[chunk[2]];
+        let fnrm = b.sub(a).cross(c.sub(a));
+        if fnrm.dot(n) < 0.0 {
+            tris.push([a, c, b]);
+        } else {
+            tris.push([a, b, c]);
+        }
+    }
+    tris
+}
+
+fn extrude_one_profile(
+    mesh: &mut TriangleMesh,
+    prof: &SectionProfile3D,
+    dir: Vec3,
+    length: f32,
+) {
+    let ring = &prof.outer;
+    if ring.len() < 3 {
+        return;
+    }
+    let top: Vec<Vec3> = ring.iter().map(|p| p.add(dir.scale(length))).collect();
+    let hole_tops: Vec<Vec<Vec3>> = prof
+        .holes
+        .iter()
+        .map(|hr| hr.iter().map(|p| p.add(dir.scale(length))).collect())
+        .collect();
+    let n_bot = dir.scale(-1.0);
+    let n_top = dir;
+    push_triangulated_cap(mesh, ring, n_bot, &prof.holes);
+    push_triangulated_cap(mesh, &top, n_top, &hole_tops);
+    let m = ring.len();
+    for i in 0..m {
+        let j = (i + 1) % m;
+        mesh.push_quad(ring[i], ring[j], top[j], top[i]);
+    }
+    for hole in &prof.holes {
+        if hole.len() < 3 {
+            continue;
+        }
+        let ht: Vec<Vec3> = hole.iter().map(|p| p.add(dir.scale(length))).collect();
+        let hm = hole.len();
+        for i in 0..hm {
+            let j = (i + 1) % hm;
+            mesh.push_quad(ht[j], ht[i], hole[i], hole[j]);
+        }
+    }
+}
+
+fn mesh_section_face(
+    params: &IndexMap<String, Value>,
+    color: [f32; 4],
+    quality: PreviewQuality,
+) -> Option<TriangleMesh> {
+    let profiles = section_profiles_3d_posed(params, quality, true, ParentPose::default());
+    if profiles.is_empty() {
+        return None;
+    }
+    let mut mesh = TriangleMesh::empty(color);
+    let n = Vec3::Z;
+    for prof in &profiles {
+        if prof.outer.len() < 3 {
+            continue;
+        }
+        push_triangulated_cap(&mut mesh, &prof.outer, n, &prof.holes);
+        push_triangulated_cap(&mut mesh, &prof.outer, n.scale(-1.0), &prof.holes);
+    }
+    if mesh.indices.is_empty() {
+        None
+    } else {
+        Some(mesh)
     }
 }
 
@@ -62,9 +211,8 @@ fn mesh_extrude(
         },
         x_dir: vec3_param(params, "xDir", [1.0, 0.0, 0.0]),
     };
-    // One extruded island per closed ring / path subpath (viewer-aligned; no CSG holes).
-    let rings = section_rings_3d_posed(section, quality, true, parent);
-    if rings.is_empty() {
+    let profiles = section_profiles_3d_posed(section, quality, true, parent);
+    if profiles.is_empty() {
         return None;
     }
     let length = num(params, "length", 1.0);
@@ -83,22 +231,8 @@ fn mesh_extrude(
         dir = dir.normalize();
     }
     let mut mesh = TriangleMesh::empty(color);
-    for ring in rings {
-        if ring.len() < 3 {
-            continue;
-        }
-        let top: Vec<Vec3> = ring.iter().map(|p| p.add(dir.scale(length))).collect();
-        let o = ring_centroid(&ring);
-        let ot = o.add(dir.scale(length));
-        let n_bot = dir.scale(-1.0);
-        let n_top = dir;
-        let m = ring.len();
-        for i in 0..m {
-            let j = (i + 1) % m;
-            mesh.push_tri(o, ring[j], ring[i], n_bot);
-            mesh.push_tri(ot, top[i], top[j], n_top);
-            mesh.push_quad(ring[i], ring[j], top[j], top[i]);
-        }
+    for prof in &profiles {
+        extrude_one_profile(&mut mesh, prof, dir, length);
     }
     if mesh.indices.is_empty() {
         None
@@ -134,8 +268,8 @@ fn mesh_revolve(
     {
         frame.transform = revolve_default_xf();
     }
-    let polys = section_polylines_2d(section, quality);
-    if polys.is_empty() {
+    let profiles_2d = parse_section_profiles_2d(section, quality);
+    if profiles_2d.is_empty() {
         return None;
     }
 
@@ -149,7 +283,24 @@ fn mesh_revolve(
     };
     let cols = if full { segs } else { segs + 1 };
 
-    for poly in &polys {
+    let at_angle = |profile: &[Vec3], pi: usize, col: u32| -> Vec3 {
+        let a = (col as f32 / segs as f32) * theta;
+        let (s, c) = (a.sin(), a.cos());
+        let p = profile[pi];
+        Vec3::new(p.x * c - p.y * s, p.x * s + p.y * c, p.z)
+    };
+
+    for prof in &profiles_2d {
+        let polylines: Vec<&crate::mesh::section::Polyline2> = std::iter::once(&prof.outer)
+            .chain(prof.holes.iter())
+            .collect();
+        let mut cap_start_outer: Option<Vec<Vec3>> = None;
+        let mut cap_end_outer: Option<Vec<Vec3>> = None;
+        let mut cap_start_holes: Vec<Vec<Vec3>> = Vec::new();
+        let mut cap_end_holes: Vec<Vec<Vec3>> = Vec::new();
+
+        for (hi, poly) in polylines.into_iter().enumerate() {
+        let is_outer = hi == 0;
         let pts: Vec<Vec3> = poly
             .points
             .iter()
@@ -169,14 +320,6 @@ fn mesh_revolve(
             continue;
         }
         let profile_edges = if closed { m } else { m - 1 };
-
-        let at = |pi: usize, col: u32| -> Vec3 {
-            let a = (col as f32 / segs as f32) * theta;
-            let (s, c) = (a.sin(), a.cos());
-            // Rotate about +Z through origin
-            let p = profile[pi];
-            Vec3::new(p.x * c - p.y * s, p.x * s + p.y * c, p.z)
-        };
 
         let rz: Vec<(f32, f32)> = profile
             .iter()
@@ -208,10 +351,10 @@ fn mesh_revolve(
                 } else {
                     col + 1
                 };
-                let p00 = at(row0, c0);
-                let p10 = at(row1, c0);
-                let p01 = at(row0, c1);
-                let p11 = at(row1, c1);
+                let p00 = at_angle(&profile, row0, c0);
+                let p10 = at_angle(&profile, row1, c0);
+                let p01 = at_angle(&profile, row0, c1);
+                let p11 = at_angle(&profile, row1, c1);
                 let n = |p: Vec3| {
                     let axial = axis.dot(p);
                     let mut radial = p.sub(axis.scale(axial));
@@ -241,24 +384,21 @@ fn mesh_revolve(
             let _ = cols;
         }
 
-        if solid && closed && !full {
-            let ring0: Vec<Vec3> = (0..m).map(|j| at(j, 0)).collect();
-            let ring_n: Vec<Vec3> = (0..m).map(|j| at(j, segs)).collect();
-            let c0 = ring_centroid(&ring0);
-            let c_n = ring_centroid(&ring_n);
-            for j in 0..m {
-                let j1 = (j + 1) % m;
-                // Outward (into the open sector) under our CCW front-face cull.
-                let n0 = ring0[j]
-                    .sub(c0)
-                    .cross(ring0[j1].sub(c0))
-                    .normalize();
-                let n1 = ring_n[j1]
-                    .sub(c_n)
-                    .cross(ring_n[j].sub(c_n))
-                    .normalize();
-                mesh.push_tri(c0, ring0[j], ring0[j1], n0);
-                mesh.push_tri(c_n, ring_n[j1], ring_n[j], n1);
+        if solid && closed && !full && is_outer {
+            cap_start_outer = Some((0..m).map(|j| at_angle(&profile, j, 0)).collect());
+            cap_end_outer = Some((0..m).map(|j| at_angle(&profile, j, segs)).collect());
+        } else if solid && closed && !full {
+            let r0: Vec<Vec3> = (0..m).map(|j| at_angle(&profile, j, 0)).collect();
+            let r1: Vec<Vec3> = (0..m).map(|j| at_angle(&profile, j, segs)).collect();
+            cap_start_holes.push(r0);
+            cap_end_holes.push(r1);
+        }
+        }
+
+        if solid && !full {
+            if let (Some(start), Some(end)) = (cap_start_outer, cap_end_outer) {
+                push_triangulated_cap(&mut mesh, &start, Vec3::new(0.0, -1.0, 0.0), &cap_start_holes);
+                push_triangulated_cap(&mut mesh, &end, Vec3::new(0.0, 1.0, 0.0), &cap_end_holes);
             }
         }
     }
@@ -636,6 +776,89 @@ fn mesh_loft(
         return None;
     }
     let solid = as_bool(params.get("solid"), true);
+    let circle_boost = match quality {
+        PreviewQuality::Fast => PreviewQuality::Fast,
+        PreviewQuality::Near => PreviewQuality::Near,
+    };
+    let mut per_section: Vec<Vec<SectionProfile3D>> = Vec::new();
+    let mut section_origins: Vec<Vec3> = Vec::new();
+    for s in sections {
+        let Value::Map(sec) = s else { return None };
+        let profiles = section_profiles_3d_posed(sec, circle_boost, true, ParentPose::default());
+        if profiles.is_empty() {
+            return None;
+        }
+        per_section.push(profiles);
+        section_origins.push(section_origin_from_map(sec));
+    }
+    let shape_count = per_section.iter().map(|p| p.len()).max().unwrap_or(0);
+    if shape_count == 0 {
+        return None;
+    }
+    let mut merged = TriangleMesh::empty(color);
+    for shape_idx in 0..shape_count {
+        let rings_raw: Vec<Vec<Vec3>> = per_section
+            .iter()
+            .map(|ps| ps[shape_idx.min(ps.len() - 1)].outer.clone())
+            .collect();
+        if let Some(part) = loft_skin_mesh(params, color, quality, &rings_raw, &section_origins, false) {
+            merged.append(&part);
+        }
+        let hole_count = per_section
+            .iter()
+            .map(|ps| ps[shape_idx.min(ps.len() - 1)].holes.len())
+            .max()
+            .unwrap_or(0);
+        for hi in 0..hole_count {
+            let hole_rings: Vec<Vec<Vec3>> = per_section
+                .iter()
+                .filter_map(|ps| {
+                    let prof = &ps[shape_idx.min(ps.len() - 1)];
+                    if prof.holes.is_empty() {
+                        None
+                    } else {
+                        Some(prof.holes[hi.min(prof.holes.len() - 1)].clone())
+                    }
+                })
+                .collect();
+            if hole_rings.len() < 2 {
+                continue;
+            }
+            if let Some(part) =
+                loft_skin_mesh(params, color, quality, &hole_rings, &section_origins, false)
+            {
+                merged.append(&part);
+            }
+        }
+        if solid {
+            let first = &per_section[0][shape_idx.min(per_section[0].len() - 1)];
+            let last_ps = per_section.last().unwrap();
+            let last = &last_ps[shape_idx.min(last_ps.len() - 1)];
+            let n0 = section_basis(&first.outer).normal.scale(-1.0);
+            let n1 = section_basis(&last.outer).normal;
+            push_triangulated_cap(&mut merged, &first.outer, n0, &first.holes);
+            push_triangulated_cap(&mut merged, &last.outer, n1, &last.holes);
+        }
+    }
+    if merged.indices.is_empty() {
+        None
+    } else {
+        Some(merged)
+    }
+}
+
+fn loft_skin_mesh(
+    params: &IndexMap<String, Value>,
+    color: [f32; 4],
+    quality: PreviewQuality,
+    rings_raw: &[Vec<Vec3>],
+    section_origins: &[Vec3],
+    end_caps: bool,
+) -> Option<TriangleMesh> {
+    if rings_raw.len() < 2 {
+        return None;
+    }
+    let solid = end_caps && as_bool(params.get("solid"), true);
     let blend = match params.get("blend") {
         Some(Value::String(s)) => s.to_ascii_lowercase(),
         _ => "linear".into(),
@@ -682,10 +905,6 @@ fn mesh_loft(
         .map(|c| *c.last().unwrap_or(&0.0) > 1e-9)
         .unwrap_or(false);
 
-    let circle_boost = match quality {
-        PreviewQuality::Fast => PreviewQuality::Fast,
-        PreviewQuality::Near => PreviewQuality::Near,
-    };
     // Path loft: denser along guide (viewer: max(48, ceil(len/6))).
     let loft_div_base = match quality {
         PreviewQuality::Fast => 24,
@@ -695,15 +914,6 @@ fn mesh_loft(
         PreviewQuality::Fast => 48u32,
         PreviewQuality::Near => 96u32,
     };
-
-    let mut rings_raw: Vec<Vec<Vec3>> = Vec::new();
-    let mut section_origins: Vec<Vec3> = Vec::new();
-    for s in sections {
-        let Value::Map(sec) = s else { return None };
-        let ring = section_ring_3d_posed(sec, circle_boost, ParentPose::default())?;
-        section_origins.push(section_origin_from_map(sec));
-        rings_raw.push(ring);
-    }
 
     // Per-ring plane for CCW / rotation — shared first-UV collapses tilted ends.
     let oriented: Vec<Vec<Vec3>> = rings_raw
@@ -1395,14 +1605,28 @@ fn mesh_sweep(
         _ => None,
     });
     // Section in local 2D; sweep along path with viewer-like frames + edge normals.
-    let poly = section_polylines_2d(section, quality).into_iter().next()?;
-    let mut profile = poly.points;
+    let prof2d = parse_section_profiles_2d(section, quality).into_iter().next()?;
+    let hole_profiles: Vec<Vec<(f32, f32)>> = prof2d
+        .holes
+        .iter()
+        .filter(|h| h.points.len() >= 3)
+        .map(|h| {
+            let mut p = h.points.clone();
+            if (p[0].0 - p.last().unwrap().0).abs() < 1e-5
+                && (p[0].1 - p.last().unwrap().1).abs() < 1e-5
+            {
+                p.pop();
+            }
+            p
+        })
+        .collect();
+    let mut profile = prof2d.outer.points;
     if profile.len() < 3 {
         return None;
     }
     if profile.first().unwrap().0 == profile.last().unwrap().0
         && profile.first().unwrap().1 == profile.last().unwrap().1
-        || poly.closed
+        || prof2d.outer.closed
     {
         if (profile[0].0 - profile.last().unwrap().0).abs() < 1e-5
             && (profile[0].1 - profile.last().unwrap().1).abs() < 1e-5
@@ -1473,29 +1697,34 @@ fn mesh_sweep(
     }
 
     let mut mesh = skin_sweep_profile(&path_dense, &frames, &profile, color);
+    for hole_prof in &hole_profiles {
+        let part = skin_sweep_profile(&path_dense, &frames, hole_prof, color);
+        mesh.append(&part);
+    }
     if solid {
-        // Ear-clip the (possibly concave) 2D profile — centroid fans flip on flag sections.
-        let tris = ear_clip_2d(&profile);
         let (t0, n0, b0) = frames[0];
         let (tn, nn, bn) = *frames.last().unwrap();
         let p0 = path_dense[0];
         let pn = *path_dense.last().unwrap();
         let n_start = t0.scale(-1.0);
         let n_end = tn;
-        for [ia, ib, ic] in tris {
-            let a = profile[ia];
-            let b = profile[ib];
-            let c = profile[ic];
-            let sa = p0.add(n0.scale(a.0)).add(b0.scale(a.1));
-            let sb = p0.add(n0.scale(b.0)).add(b0.scale(b.1));
-            let sc = p0.add(n0.scale(c.0)).add(b0.scale(c.1));
-            // Start cap: outward −t (reverse winding vs CCW profile).
-            mesh.push_tri(sa, sc, sb, n_start);
-            let ea = pn.add(nn.scale(a.0)).add(bn.scale(a.1));
-            let eb = pn.add(nn.scale(b.0)).add(bn.scale(b.1));
-            let ec = pn.add(nn.scale(c.0)).add(bn.scale(c.1));
-            mesh.push_tri(ea, eb, ec, n_end);
-        }
+        let map_ring = |prof: &[(f32, f32)], origin: Vec3, n: Vec3, b: Vec3| -> Vec<Vec3> {
+            prof.iter()
+                .map(|&(u, v)| origin.add(n.scale(u)).add(b.scale(v)))
+                .collect()
+        };
+        let start_outer = map_ring(&profile, p0, n0, b0);
+        let end_outer = map_ring(&profile, pn, nn, bn);
+        let start_holes: Vec<Vec<Vec3>> = hole_profiles
+            .iter()
+            .map(|hp| map_ring(hp, p0, n0, b0))
+            .collect();
+        let end_holes: Vec<Vec<Vec3>> = hole_profiles
+            .iter()
+            .map(|hp| map_ring(hp, pn, nn, bn))
+            .collect();
+        push_triangulated_cap(&mut mesh, &start_outer, n_start, &start_holes);
+        push_triangulated_cap(&mut mesh, &end_outer, n_end, &end_holes);
     }
     Some(mesh)
 }

@@ -32,6 +32,7 @@ pub fn mesh_solid(
         | PrimitiveKind::Loft
         | PrimitiveKind::Sweep
         | PrimitiveKind::Pipe
+        | PrimitiveKind::Section
         | PrimitiveKind::Line
         | PrimitiveKind::Arc
         | PrimitiveKind::Path

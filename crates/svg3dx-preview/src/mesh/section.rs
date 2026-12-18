@@ -13,6 +13,26 @@ pub struct Polyline2 {
     pub closed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillRule {
+    Nonzero,
+    Evenodd,
+}
+
+#[derive(Debug, Clone)]
+pub struct Profile2D {
+    pub outer: Polyline2,
+    pub holes: Vec<Polyline2>,
+    pub fill_rule: FillRule,
+}
+
+/// Closed outer ring + hole rings in the section plane (3D).
+#[derive(Debug, Clone)]
+pub struct SectionProfile3D {
+    pub outer: Vec<Vec3>,
+    pub holes: Vec<Vec<Vec3>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SectionFrame {
     pub origin: Vec3,
@@ -110,6 +130,267 @@ fn mat4_from_section(section: &IndexMap<String, Value>) -> Option<Mat4> {
         out[i] = m[i] as f32;
     }
     Some(Mat4 { m: out })
+}
+
+pub fn parse_fill_rule(raw: Option<&Value>) -> FillRule {
+    match raw {
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("evenodd") => FillRule::Evenodd,
+        _ => FillRule::Nonzero,
+    }
+}
+
+fn ring_area_2d(pts: &[(f32, f32)]) -> f32 {
+    let n = pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut a = 0.0f32;
+    for i in 0..n {
+        let (x0, y0) = pts[i];
+        let (x1, y1) = pts[(i + 1) % n];
+        a += x0 * y1 - x1 * y0;
+    }
+    a * 0.5
+}
+
+fn point_in_ring_2d(pt: (f32, f32), ring: &[(f32, f32)]) -> bool {
+    let (px, py) = pt;
+    let mut inside = false;
+    let n = ring.len();
+    for i in 0..n {
+        let j = if i == 0 { n - 1 } else { i - 1 };
+        let (xi, yi) = ring[i];
+        let (xj, yj) = ring[j];
+        let intersect = (yi > py) != (yj > py)
+            && px < (xj - xi) * (py - yi) / (yj - yi + 1e-30) + xi;
+        if intersect {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn ring_contains_ring_2d(outer: &[(f32, f32)], inner: &[(f32, f32)]) -> bool {
+    if inner.is_empty() {
+        return false;
+    }
+    let step = (inner.len() / 4).max(1);
+    let mut hits = 0;
+    let mut tested = 0;
+    for i in (0..inner.len()).step_by(step) {
+        tested += 1;
+        if point_in_ring_2d(inner[i], outer) {
+            hits += 1;
+        }
+    }
+    hits * 2 >= tested
+}
+
+/// Classify closed path subpaths into outer + holes (SVG fill-rule).
+pub fn classify_profiles_2d(subpaths: &[Polyline2], fill_rule: FillRule) -> Vec<Profile2D> {
+    let closed: Vec<&Polyline2> = subpaths
+        .iter()
+        .filter(|sp| sp.closed && sp.points.len() >= 3)
+        .collect();
+    if closed.is_empty() {
+        return Vec::new();
+    }
+
+    let areas: Vec<f32> = closed.iter().map(|sp| ring_area_2d(&sp.points).abs()).collect();
+    let mut parent_of = vec![-1isize; closed.len()];
+    for i in 0..closed.len() {
+        let mut best = -1isize;
+        let mut best_area = f32::INFINITY;
+        for j in 0..closed.len() {
+            if i == j {
+                continue;
+            }
+            if !ring_contains_ring_2d(&closed[j].points, &closed[i].points) {
+                continue;
+            }
+            if areas[j] < best_area {
+                best_area = areas[j];
+                best = j as isize;
+            }
+        }
+        parent_of[i] = best;
+    }
+
+    let mut depth_of = vec![0usize; closed.len()];
+    for i in 0..closed.len() {
+        let mut d = 0usize;
+        let mut p = parent_of[i];
+        let guard = closed.len() + 1;
+        while p >= 0 && d < guard {
+            d += 1;
+            p = parent_of[p as usize];
+        }
+        depth_of[i] = d;
+    }
+
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); closed.len()];
+    for i in 0..closed.len() {
+        let p = parent_of[i];
+        if p >= 0 {
+            children[p as usize].push(i);
+        }
+    }
+
+    let mut profiles = Vec::new();
+    if fill_rule == FillRule::Evenodd {
+        for i in 0..closed.len() {
+            if depth_of[i] % 2 != 0 {
+                continue;
+            }
+            let holes: Vec<Polyline2> = children[i]
+                .iter()
+                .filter(|&&c| depth_of[c] == depth_of[i] + 1)
+                .map(|&c| closed[c].clone())
+                .collect();
+            profiles.push(Profile2D {
+                outer: closed[i].clone(),
+                holes,
+                fill_rule,
+            });
+        }
+        return profiles;
+    }
+
+    for i in 0..closed.len() {
+        if parent_of[i] >= 0 {
+            let p = parent_of[i] as usize;
+            let same = ring_area_2d(&closed[i].points).signum() == ring_area_2d(&closed[p].points).signum();
+            if !same {
+                continue;
+            }
+        }
+        let holes: Vec<Polyline2> = children[i]
+            .iter()
+            .filter(|&&c| {
+                ring_area_2d(&closed[c].points).signum()
+                    != ring_area_2d(&closed[i].points).signum()
+            })
+            .map(|&c| closed[c].clone())
+            .collect();
+        profiles.push(Profile2D {
+            outer: closed[i].clone(),
+            holes,
+            fill_rule,
+        });
+    }
+    profiles
+}
+
+fn shape_fill_rule(map: &IndexMap<String, Value>) -> FillRule {
+    parse_fill_rule(map.get("fill-rule"))
+}
+
+/// SVG shapes → profiles with holes (path subpaths + fill-rule). Siblings stay islands.
+pub fn parse_section_profiles_2d(
+    section: &IndexMap<String, Value>,
+    quality: PreviewQuality,
+) -> Vec<Profile2D> {
+    let segs = match quality {
+        PreviewQuality::Fast => 32,
+        PreviewQuality::Near => 64,
+    };
+    let Some(Value::List(shapes)) = section.get("shapes") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for s in shapes {
+        let Value::Map(map) = s else { continue };
+        let tag = map
+            .get("tag")
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
+        let fill_rule = shape_fill_rule(map);
+        let polys: Vec<Polyline2> = shape_to_polylines2(map, segs)
+            .into_iter()
+            .filter(|p| p.points.len() >= 2)
+            .collect();
+        if polys.is_empty() {
+            continue;
+        }
+        if tag == "path" {
+            let classified = classify_profiles_2d(&polys, fill_rule);
+            if !classified.is_empty() {
+                out.extend(classified);
+                continue;
+            }
+        }
+        for poly in polys {
+            if poly.closed && poly.points.len() >= 3 {
+                out.push(Profile2D {
+                    outer: poly,
+                    holes: Vec::new(),
+                    fill_rule,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn polyline2_to_ring_3d(
+    poly: &Polyline2,
+    frame: &SectionFrame,
+    force_closed: bool,
+) -> Option<Vec<Vec3>> {
+    let mut closed = poly.closed || force_closed;
+    let mut pts: Vec<Vec3> = poly
+        .points
+        .iter()
+        .map(|(u, v)| frame.map2(*u, *v))
+        .collect();
+    if pts.len() < 2 {
+        return None;
+    }
+    if closed && pts.len() >= 3 {
+        if pts.first().unwrap().sub(*pts.last().unwrap()).length() < 1e-5 {
+            pts.pop();
+        }
+    } else {
+        closed = false;
+    }
+    if force_closed && pts.len() >= 3 {
+        closed = true;
+    }
+    if closed && pts.len() >= 3 {
+        Some(pts)
+    } else if !force_closed && pts.len() >= 2 {
+        Some(pts)
+    } else {
+        None
+    }
+}
+
+pub fn section_profiles_3d_posed(
+    section: &IndexMap<String, Value>,
+    quality: PreviewQuality,
+    force_closed: bool,
+    parent: ParentPose,
+) -> Vec<SectionProfile3D> {
+    let frame = section_frame_posed(section, parent);
+    let mut out = Vec::new();
+    for prof in parse_section_profiles_2d(section, quality) {
+        let Some(outer) = polyline2_to_ring_3d(&prof.outer, &frame, force_closed) else {
+            continue;
+        };
+        let mut holes = Vec::new();
+        for h in &prof.holes {
+            if let Some(ring) = polyline2_to_ring_3d(h, &frame, force_closed) {
+                if ring.len() >= 3 {
+                    holes.push(ring);
+                }
+            }
+        }
+        out.push(SectionProfile3D { outer, holes });
+    }
+    out
 }
 
 pub fn section_polylines_2d(
@@ -878,6 +1159,17 @@ pub fn as_bool(v: Option<&Value>, default: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_evenodd_hole() {
+        let parts = parse_svg_path_subpaths2d(
+            "M0 0 H100 V100 H0 Z M25 25 H75 V75 H25 Z",
+            8,
+        );
+        let profiles = classify_profiles_2d(&parts, FillRule::Evenodd);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].holes.len(), 1);
+    }
 
     #[test]
     fn path_splits_subpaths_and_samples_quad() {

@@ -17,3 +17,4 @@ thiserror = { workspace = true }
 indexmap = { workspace = true }
 image = { workspace = true }
 gltf = { workspace = true }
+earcutr = "0.4.3"
