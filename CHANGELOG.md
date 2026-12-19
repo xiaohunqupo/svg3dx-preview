@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.14] - 2026-12-19
+
+### Added
+
+- Section primitive meshing via `earcutr`, including holed extrude / revolve end caps (`fill-rule`)
+- Open section-curve stroke wires for Section / Extrude / Loft (non-closed section contours visible in preview)
+
+### Changed
+
+- Depends on `svg3dx-core` 0.2.14
+- CI / release pin `svg3dx-core` checkout to `v0.2.14`
+
 ## [0.2.13] - 2026-12-16
 
 ### Added
@@ -145,6 +157,7 @@ Aligned with svg3dx draft 0.2 via `svg3dx-core` 0.2.0. Positioning points are no
 - Active-model `<s3dx:use>` transforms; glTF Y-up → Z-up + default scene walk
 - Curve tubes for `line` / `arc` / `path`; solid primitives; construct AABB placeholders
 
+[0.2.14]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.10...v0.2.11
