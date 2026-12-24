@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Section SVG `<text>` and `<s3dx:text>` mesh from OTF/TTF glyph outlines, with default Noto Sans SC and document font sidecars
+- Sweep skins every closed section island, so multi-character and multi-circle profiles keep all loops
+
+### Changed
+
+- `<s3dx:text>` ignores `opacity`; glyph alpha is `fill` A times material color A
+- Section SVG `<text>` and `<s3dx:text>` honor `dominant-baseline` together with `text-anchor` when placing `(x, y)`
+- An unrecognized `dominant-baseline` warns and uses `alphabetic`
+
+### Fixed
+
+- Loft keeps already-sampled rings (including glyph outlines) instead of subdividing every chord
+- Nonzero glyph fill keeps solid islands inside holes, so characters such as 回, 日, and 国 retain their inner strokes
+
 ## [0.2.15] - 2026-12-22
 
 ### Changed

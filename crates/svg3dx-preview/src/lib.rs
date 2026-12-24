@@ -134,4 +134,27 @@ mod tests {
             out.warnings
         );
     }
+
+    #[test]
+    fn preview_text_sample_if_present() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../svg3dx/samples/draft-0.2/draft-0.2-text.svg3dx");
+        if !path.exists() {
+            return;
+        }
+        let opts = PreviewOptions {
+            width: 160,
+            height: 160,
+            quality: PreviewQuality::Fast,
+            ..PreviewOptions::default()
+        };
+        let out = preview_file(&path, &opts).unwrap();
+        assert!(out.png.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert!(
+            out.png.len() > 800,
+            "expected glyph geometry in PNG, got {} bytes; warnings={:?}",
+            out.png.len(),
+            out.warnings
+        );
+    }
 }

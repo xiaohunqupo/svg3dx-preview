@@ -114,7 +114,14 @@ fn collect_instruction(
             ..
         } => {
             let xf = parent.mul(Mat4::from_core(transform));
-            let appearance = ctx.materials.resolve(styles);
+            let appearance = if *kind == PrimitiveKind::Text {
+                // Text transparency is fill alpha × material color alpha; opacity is ignored.
+                let mut text_styles = styles.clone();
+                text_styles.shift_remove("opacity");
+                ctx.materials.resolve(&text_styles)
+            } else {
+                ctx.materials.resolve(styles)
+            };
             if let Some(mut line) =
                 curves::mesh_curve(*kind, params, appearance.color, ctx.quality)
             {

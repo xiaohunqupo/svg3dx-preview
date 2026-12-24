@@ -26,6 +26,7 @@ pub fn mesh_construct(
         PrimitiveKind::Sweep => mesh_sweep(params, color, quality),
         PrimitiveKind::Pipe => mesh_pipe(params, color, quality),
         PrimitiveKind::Section => mesh_section_face(params, color, quality),
+        PrimitiveKind::Text => mesh_text_face(params, color, quality),
         _ => None,
     }
 }
@@ -201,6 +202,31 @@ fn extrude_one_profile(
             mesh.push_quad(ht[j], ht[i], hole[i], hole[j]);
         }
     }
+}
+
+fn mesh_text_face(
+    params: &IndexMap<String, Value>,
+    color: [f32; 4],
+    quality: PreviewQuality,
+) -> Option<TriangleMesh> {
+    let mut shape = IndexMap::new();
+    shape.insert("tag".into(), Value::String("text".into()));
+    for key in [
+        "text",
+        "x",
+        "y",
+        "font-size",
+        "font-family",
+        "text-anchor",
+        "dominant-baseline",
+    ] {
+        if let Some(v) = params.get(key) {
+            shape.insert(key.into(), v.clone());
+        }
+    }
+    let mut section = IndexMap::new();
+    section.insert("shapes".into(), Value::List(vec![Value::Map(shape)]));
+    mesh_section_face(&section, color, quality)
 }
 
 fn mesh_section_face(
@@ -984,7 +1010,12 @@ fn loft_skin_mesh(
     let driver = &oriented[driver_idx];
     let driver_basis = section_basis(driver);
     let n_edges = driver.len().max(1);
-    let per_edge = (per_edge_budget / n_edges as u32).max(8);
+    // Already-sampled rings (glyph outlines, dense circles) keep their chords.
+    let per_edge = if n_edges >= per_edge_budget as usize {
+        1
+    } else {
+        (per_edge_budget / n_edges as u32).max(8)
+    };
     let driver_dense = densify_ring(driver, per_edge);
     let count = driver_dense.len();
     let driver_center = ring_centroid(driver);
@@ -1655,45 +1686,10 @@ fn mesh_sweep(
         }
         _ => None,
     });
-    // Section in local 2D; sweep along path with viewer-like frames + edge normals.
-    let prof2d = parse_section_profiles_2d(section, quality).into_iter().next()?;
-    let hole_profiles: Vec<Vec<(f32, f32)>> = prof2d
-        .holes
-        .iter()
-        .filter(|h| h.points.len() >= 3)
-        .map(|h| {
-            let mut p = h.points.clone();
-            if (p[0].0 - p.last().unwrap().0).abs() < 1e-5
-                && (p[0].1 - p.last().unwrap().1).abs() < 1e-5
-            {
-                p.pop();
-            }
-            p
-        })
-        .collect();
-    let mut profile = prof2d.outer.points;
-    if profile.len() < 3 {
+    // Section in local 2D; sweep every closed island (multi-circle / multi-glyph).
+    let profiles2d = parse_section_profiles_2d(section, quality);
+    if profiles2d.is_empty() {
         return None;
-    }
-    if profile.first().unwrap().0 == profile.last().unwrap().0
-        && profile.first().unwrap().1 == profile.last().unwrap().1
-        || prof2d.outer.closed
-    {
-        if (profile[0].0 - profile.last().unwrap().0).abs() < 1e-5
-            && (profile[0].1 - profile.last().unwrap().1).abs() < 1e-5
-        {
-            profile.pop();
-        }
-    }
-    // Ensure CCW section so edge outward normals and end-cap winding agree.
-    let mut area2 = 0.0f32;
-    for i in 0..profile.len() {
-        let (x0, y0) = profile[i];
-        let (x1, y1) = profile[(i + 1) % profile.len()];
-        area2 += x0 * y1 - x1 * y0;
-    }
-    if area2 < 0.0 {
-        profile.reverse();
     }
     let corner_radius = params
         .get("outerCornerRadius")
@@ -1706,8 +1702,15 @@ fn mesh_sweep(
     };
     // Same clearance rule as viewer: path fillet only if R > profile reach.
     let mut profile_ext = 0.0f32;
-    for &(u, v) in &profile {
-        profile_ext = profile_ext.max((u * u + v * v).sqrt());
+    for prof2d in &profiles2d {
+        for &(u, v) in &prof2d.outer.points {
+            profile_ext = profile_ext.max((u * u + v * v).sqrt());
+        }
+        for hole in &prof2d.holes {
+            for &(u, v) in &hole.points {
+                profile_ext = profile_ext.max((u * u + v * v).sqrt());
+            }
+        }
     }
     let mut min_edge = f32::MAX;
     for i in 0..path_pts.len().saturating_sub(1) {
@@ -1747,9 +1750,70 @@ fn mesh_sweep(
         return None;
     }
 
-    let mut mesh = skin_sweep_profile(&path_dense, &frames, &profile, color);
+    let mut mesh = TriangleMesh::empty(color);
+    let mut any = false;
+    for prof2d in profiles2d {
+        if let Some(part) =
+            mesh_sweep_profile(&path_dense, &frames, prof2d, color, solid)
+        {
+            mesh.append(&part);
+            any = true;
+        }
+    }
+    if any {
+        Some(mesh)
+    } else {
+        None
+    }
+}
+
+fn mesh_sweep_profile(
+    path_dense: &[Vec3],
+    frames: &[(Vec3, Vec3, Vec3)],
+    prof2d: crate::mesh::section::Profile2D,
+    color: [f32; 4],
+    solid: bool,
+) -> Option<TriangleMesh> {
+    let hole_profiles: Vec<Vec<(f32, f32)>> = prof2d
+        .holes
+        .iter()
+        .filter(|h| h.points.len() >= 3)
+        .map(|h| {
+            let mut p = h.points.clone();
+            if (p[0].0 - p.last().unwrap().0).abs() < 1e-5
+                && (p[0].1 - p.last().unwrap().1).abs() < 1e-5
+            {
+                p.pop();
+            }
+            p
+        })
+        .collect();
+    let mut profile = prof2d.outer.points;
+    if profile.len() < 3 {
+        return None;
+    }
+    if profile.first().unwrap().0 == profile.last().unwrap().0
+        && profile.first().unwrap().1 == profile.last().unwrap().1
+        || prof2d.outer.closed
+    {
+        if (profile[0].0 - profile.last().unwrap().0).abs() < 1e-5
+            && (profile[0].1 - profile.last().unwrap().1).abs() < 1e-5
+        {
+            profile.pop();
+        }
+    }
+    let mut area2 = 0.0f32;
+    for i in 0..profile.len() {
+        let (x0, y0) = profile[i];
+        let (x1, y1) = profile[(i + 1) % profile.len()];
+        area2 += x0 * y1 - x1 * y0;
+    }
+    if area2 < 0.0 {
+        profile.reverse();
+    }
+    let mut mesh = skin_sweep_profile(path_dense, frames, &profile, color);
     for hole_prof in &hole_profiles {
-        let part = skin_sweep_profile(&path_dense, &frames, hole_prof, color);
+        let part = skin_sweep_profile(path_dense, frames, hole_prof, color);
         mesh.append(&part);
     }
     if solid {

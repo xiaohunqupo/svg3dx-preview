@@ -4,7 +4,9 @@ use std::path::Path;
 use svg3dx_core::{open_document_bytes, DocumentSession, Value};
 
 use crate::error::Result;
-use crate::mesh::mesh_evaluation;
+use crate::mesh::{
+    font_warnings as collect_font_warnings, mesh_evaluation, prepare_fonts,
+};
 use crate::nested_docs::{collect_nested_documents, document_dir_from_hint};
 use crate::options::PreviewOptions;
 use crate::render::{encode_png, rasterize_scene, Camera};
@@ -43,7 +45,25 @@ pub fn preview_document_bytes(
         update = session.evaluate()?;
     }
 
+    let mut font_warnings = prepare_fonts(
+        &update.result.fonts,
+        &package.assets,
+        document_dir.as_deref(),
+    );
+    for nested in update.result.nested.values() {
+        font_warnings.extend(prepare_fonts(
+            &nested.fonts,
+            &package.assets,
+            document_dir.as_deref(),
+        ));
+    }
+    let warnings_before_mesh = collect_font_warnings();
     let mut scene = mesh_evaluation(&update.result, opts.quality, &package.assets);
+    for warning in collect_font_warnings() {
+        if !warnings_before_mesh.contains(&warning) && !font_warnings.contains(&warning) {
+            font_warnings.push(warning);
+        }
+    }
     let aspect = opts.width as f32 / opts.height.max(1) as f32;
     let aabb = scene.aabb();
     let camera = Camera::fit_isometric(aabb, aspect);
@@ -82,6 +102,7 @@ pub fn preview_document_bytes(
     let png = encode_png(&fb)?;
     let mut warnings = update.result.warnings;
     warnings.append(&mut nest_warnings);
+    warnings.append(&mut font_warnings);
     warnings.append(&mut scene.warnings);
     Ok(PreviewOutput { png, warnings })
 }

@@ -238,6 +238,32 @@ pub fn classify_profiles_2d(subpaths: &[Polyline2], fill_rule: FillRule) -> Vec<
     }
 
     let mut profiles = Vec::new();
+    let winding_sign = |pts: &[(f32, f32)]| -> i32 {
+        let a = ring_area_2d(pts);
+        if a > 0.0 {
+            1
+        } else if a < 0.0 {
+            -1
+        } else {
+            0
+        }
+    };
+    // Nonzero fill: solid when winding just inside the ring is non-zero.
+    // Islands inside a hole (回 / 日 / 国) wind opposite that hole.
+    let mut winding = vec![0i32; closed.len()];
+    let mut order: Vec<usize> = (0..closed.len()).collect();
+    order.sort_by_key(|&i| depth_of[i]);
+    for i in order {
+        let parent = parent_of[i];
+        let parent_w = if parent >= 0 {
+            winding[parent as usize]
+        } else {
+            0
+        };
+        winding[i] = winding_sign(&closed[i].points) + parent_w;
+    }
+    let filled: Vec<bool> = winding.iter().map(|&w| w != 0).collect();
+
     if fill_rule == FillRule::Evenodd {
         for i in 0..closed.len() {
             if depth_of[i] % 2 != 0 {
@@ -258,19 +284,16 @@ pub fn classify_profiles_2d(subpaths: &[Polyline2], fill_rule: FillRule) -> Vec<
     }
 
     for i in 0..closed.len() {
-        if parent_of[i] >= 0 {
-            let p = parent_of[i] as usize;
-            let same = ring_area_2d(&closed[i].points).signum() == ring_area_2d(&closed[p].points).signum();
-            if !same {
-                continue;
-            }
+        if !filled[i] {
+            continue;
+        }
+        let p = parent_of[i];
+        if p >= 0 && filled[p as usize] {
+            continue;
         }
         let holes: Vec<Polyline2> = children[i]
             .iter()
-            .filter(|&&c| {
-                ring_area_2d(&closed[c].points).signum()
-                    != ring_area_2d(&closed[i].points).signum()
-            })
+            .filter(|&&c| !filled[c])
             .map(|&c| closed[c].clone())
             .collect();
         profiles.push(Profile2D {
@@ -309,6 +332,12 @@ pub fn parse_section_profiles_2d(
             })
             .unwrap_or("");
         let fill_rule = shape_fill_rule(map);
+        if tag == "text" {
+            out.extend(crate::mesh::font_outlines::layout_text_profiles(
+                map, quality,
+            ));
+            continue;
+        }
         let polys: Vec<Polyline2> = shape_to_polylines2(map, segs)
             .into_iter()
             .filter(|p| p.points.len() >= 2)
@@ -1204,6 +1233,22 @@ mod tests {
         let profiles = classify_profiles_2d(&parts, FillRule::Evenodd);
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].holes.len(), 1);
+    }
+
+    #[test]
+    fn section_text_makes_holed_islands() {
+        crate::mesh::font_outlines::prepare_fonts(&[], &indexmap::IndexMap::new(), None);
+        let mut shape = IndexMap::new();
+        shape.insert("tag".into(), Value::String("text".into()));
+        shape.insert("text".into(), Value::String("A8中".into()));
+        shape.insert("font-size".into(), Value::Number(40.0));
+        let mut section = IndexMap::new();
+        section.insert("shapes".into(), Value::List(vec![Value::Map(shape)]));
+        let profiles = parse_section_profiles_2d(&section, PreviewQuality::Fast);
+        assert_eq!(profiles.len(), 3, "one island per character");
+        assert!(profiles.iter().all(|p| !p.holes.is_empty() || p.outer.points.len() > 8));
+        assert!(profiles[0].holes.len() >= 1, "A should have a hole");
+        assert!(profiles[1].holes.len() >= 2, "8 should have two holes");
     }
 
     #[test]

@@ -1,0 +1,7 @@
+Noto Sans SC Regular
+File: NotoSansSC-Regular.otf
+Source: Noto Sans CJK / Noto Sans SC (https://github.com/notofonts/noto-cjk)
+License: SIL Open Font License 1.1 (see OFL.txt)
+
+This face is the svg3dx host default for SVG <text>, <s3dx:text>, and section text.
+Missing document fonts and missing glyphs fall back to this file.
