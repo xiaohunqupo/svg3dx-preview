@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-24
+
 ### Added
 
 - Section SVG `<text>` and `<s3dx:text>` mesh from OTF/TTF glyph outlines, with default Noto Sans SC and document font sidecars
@@ -19,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `<s3dx:text>` ignores `opacity`; glyph alpha is `fill` A times material color A
 - Section SVG `<text>` and `<s3dx:text>` honor `dominant-baseline` together with `text-anchor` when placing `(x, y)`
 - An unrecognized `dominant-baseline` warns and uses `alphabetic`
+- Depends on `svg3dx-core` 0.2.16
+- CI / release pin `svg3dx-core` checkout to `v0.2.16`
 
 ### Fixed
 
@@ -180,6 +184,7 @@ Aligned with svg3dx draft 0.2 via `svg3dx-core` 0.2.0. Positioning points are no
 - Active-model `<s3dx:use>` transforms; glTF Y-up → Z-up + default scene walk
 - Curve tubes for `line` / `arc` / `path`; solid primitives; construct AABB placeholders
 
+[0.2.16]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/xiaohunqupo/svg3dx-preview/compare/v0.2.12...v0.2.13
